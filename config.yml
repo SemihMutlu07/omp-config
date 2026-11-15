@@ -184,3 +184,5 @@ title:
   refreshAfterPrompts: 5
 tools:
   outputMaxColumns: 0
+read:
+  defaultLimit: 2000
