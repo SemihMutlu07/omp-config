@@ -5,10 +5,10 @@ theme:
   dark: titanium
   light: light
 statusLine:
-  preset: custom
   leftSegments:
     - model
     - mode
+    - status
     - path
     - git
     - pr
@@ -16,8 +16,9 @@ statusLine:
     - usage
     - cost
     - context_pct
-  separator: pipe
+  separator: ascii
   transparent: true
+  preset: ascii
 display:
   showTurnTime: true
   subagentLivePreview: true
@@ -26,6 +27,7 @@ extensionRenderers:
 tui:
   colorfulMarkdown: false
   motion: reduced
+  mouse: true
 error:
   notify: "on"
 setupVersion: 3
@@ -39,9 +41,9 @@ modelRoles:
   vision: anthropic/claude-sonnet-5-5
   plan: openai-codex/gpt-6.1-sol:xhigh
   slow: openai-codex/gpt-6.1-sol:high
-  advisor: openai-codex/gpt-6.1-sol:medium
+  advisor: deepseek/deepseek-v4-pro:high
   web: web/exa
-  default: deepseek/deepseek-v4-flash
+  default: deepseek/deepseek-v4-flash:high
 cycleOrder:
   - smol
   - default
@@ -59,13 +61,14 @@ task:
   enableEffort: true
   showResolvedModelBadge: true
   maxEffort: max
+  autoParallel: suggest
 dev:
   autoqaConsent: granted
 startup:
   quiet: false
   checkUpdate: false
   showSplash: false
-defaultThinkingLevel: xhigh
+defaultThinkingLevel: high
 enabledModels:
   - xai-oauth/grok-4.7
   - xai-oauth/grok-4.6
@@ -98,7 +101,7 @@ retry:
       - xai-oauth/grok-4.6:high
       - deepseek/deepseek-v4-flash:high
     advisor:
-      - xai-oauth/grok-4.7
+      - xai-oauth/grok-4.6:high
     task:
       - xai-oauth/grok-4.6:high
       - deepseek/deepseek-v4-flash:high
@@ -133,8 +136,6 @@ disabledProviders: []
 commands:
   enableOpencodeProject: false
   enableOpencodeUser: false
-memory:
-  backend: "off"
 memories:
   maxRolloutsPerStartup: 8
   enabled: false
@@ -142,7 +143,8 @@ browser:
   headless: false
 hideThinkingBlock: true
 codexResets:
-  autoRedeem: "no"
+  autoRedeem5h: "no"
+  autoRedeemWeekly: "no"
 recap:
   enabled: false
 providers:
@@ -172,5 +174,13 @@ compaction:
     openai-codex/*: f150000
 update:
   auto: true
+claudeResets:
+  autoRedeem5h: "no"
+branchSummary:
+  enabled: true
+memory:
+  backend: "off"
+title:
+  refreshAfterPrompts: 5
 tools:
   outputMaxColumns: 0
