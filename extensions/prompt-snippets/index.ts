@@ -82,10 +82,10 @@ export type CuratedSkill = {
 /** Curated skills, mirrors the cockpit list. Each name must exist on disk. */
 export const CURATED_SKILLS: CuratedSkill[] = [
 	{
-		name: "ask-pocock",
+		name: "grill",
 		label: "plan → kur → kanıtla",
-		description: "ask-pocock + grill + gauntlet-loop",
-		also: ["grill", "gauntlet-loop"],
+		description: "grill + gauntlet-loop",
+		also: ["gauntlet-loop"],
 	},
 	{
 		name: "grill",

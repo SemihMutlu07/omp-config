@@ -56,7 +56,7 @@ Enter, a false negative would lose the pasted text.
 
 ### 3. 🧩 Skills
 Curated launcher, not a full skill browser. No skill appears in two rows:
-- **plan → kur → kanıtla**: Loads `ask-pocock`, `grill`, `gauntlet-loop` together.
+- **plan → kur → kanıtla**: Loads `grill` and `gauntlet-loop`. `ask-pocock` is not injected.
 - **fikir doğrula** (`grill`): Planı/kararı formla sıkı sorgula; tasarım ağacı, tur tur sorular, önerilen cevaplar.
 - **research-before-build**: "X yapmak istiyorum" → önce mevcut örnekler ve seçenekler, sonra seçileni uyarla.
 - **delege et** (`delegate-wave`): Okuma/taramayı alt ajana dağıt, sonucu ana oturumda doğrula.

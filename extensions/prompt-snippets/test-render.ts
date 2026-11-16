@@ -326,8 +326,11 @@ async function runTests() {
 	if (!directSend.includes("sticky pending body")) throw new Error("Sticky body missing from a direct cockpit send");
 	const pendingWrapped = assemblePrompt(pendingSections, pendingActive, "gerçek yapıştırma metni", true);
 	if (pendingWrapped.includes("sticky pending body")) throw new Error("Pending wrapper must not repeat sticky bodies");
-	if (!pendingWrapped.startsWith("Read ") || !pendingWrapped.includes("ask-pocock/SKILL.md")) {
+	if (!pendingWrapped.startsWith("Read ") || !pendingWrapped.includes("grill/SKILL.md") || !pendingWrapped.includes("gauntlet-loop/SKILL.md")) {
 		throw new Error(`Skill lines must lead the pending wrapper:\n${pendingWrapped}`);
+	}
+	if (pendingWrapped.includes("ask-pocock/SKILL.md")) {
+		throw new Error("Plan snippet must not inject ask-pocock");
 	}
 	if (pendingWrapped.indexOf("gerçek yapıştırma metni") < pendingWrapped.indexOf("Route: direct | primary")) {
 		throw new Error(`Prepend modifier must stay above the submitted text:\n${pendingWrapped}`);
