@@ -62,6 +62,7 @@
 - For a new idea, feature, customization, or workflow request, use `research-before-build` without waiting for a separate research instruction. Skip it for a fixed, already chosen change, an ordinary bug fix, or an explicit request not to research.
 - Notion procedures apply when the requested work involves Notion. Notion is not a blocking prerequisite for local work.
 - When handling Notion tasks, use existing records, search before creating, update assigned cards, and verify writes with a fresh read. If Notion access is unavailable, continue local work and preserve pending updates.
+- When the session runs in Tern, use the native surface in `~/.agents/skills/tern/SKILL.md`. A task list is a board block, not a file opened beside. A diagram is a canvas. A command with a lens stays in that lens. Read live panes from the surface's own state; do not search the disk for open tabs.
 
 ## Doğrulama ve tekrar etmeme
 

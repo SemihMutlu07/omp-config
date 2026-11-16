@@ -14,6 +14,9 @@ Each bullet is copied word for word from `AGENTS.md`, because subagents do not l
 - Back claims with command output or file paths. When no check ran, state "unverified" once and name the missing command.
 - Never report a skipped check or self-review as independent PASS.
 
+## Surface
+- When the session runs in Tern, use the native surface in `~/.agents/skills/tern/SKILL.md`. A task list is a board block, not a file opened beside. A diagram is a canvas. A command with a lens stays in that lens. Read live panes from the surface's own state; do not search the disk for open tabs.
+
 ## Language
 - Match the user's current language unless they request another. Lead with the answer; use plain language and enough detail to make the result understandable.
 - Turkish replies use ISO 24495-1 plain language. English text uses ASD-STE100 Simplified Technical English. Do not translate code, file paths, commands, or API names.
