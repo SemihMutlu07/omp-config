@@ -4,8 +4,10 @@
  * `alt+s` (or `/snippets` / `/cockpit`) opens a selector for prompt modifiers and skills,
  * mirroring the Pi cockpit: ↑ prepend snippets, ↓ append snippets, 🧩 skills.
  * Enter assembles the selections around whatever is already in the editor and
- * sends it. Selections reset after sending, except snippets marked `sticky`
- * in their frontmatter (`sticky: true`).
+ * sends it. When the composer holds a collapsed-paste/image chip, Enter instead
+ * keeps the selection and the next editor Enter wraps the expanded text, so the
+ * attached content is not replaced by its chip token. Selections reset after
+ * sending, except snippets marked `sticky` in their frontmatter (`sticky: true`).
  *
  * Snippet files live in ./snippets/*.md (or ~/.pi/agent/snippets/*.md).
  * Frontmatter: name, description, placement (prepend|append), order, sticky.
@@ -24,6 +26,25 @@ export const SNIPPET_DIR = fs.existsSync(defaultSnippetDir)
 	: path.join(os.homedir(), ".pi", "agent", "snippets");
 export const SKILL_ROOT = path.join(os.homedir(), ".agents", "skills");
 export const BADGE_WIDGET = "snippets-badges";
+
+/**
+ * The composer keeps a large paste (and image attachments) as a chip and stores
+ * the real content behind it. `ctx.ui.getEditorText()` returns the raw buffer
+ * (`getText()`), so the chip token appears verbatim: OMP writes
+ * `<chip glyph> #<n>`, where the glyph comes from the active symbol set —
+ * unicode 📄/📷/🎬, nerd \uF15C/\uF03E/\uF008, ascii txt/img/vid.
+ * Placeholder spellings from other builds (`[Paste #1, +44 lines]`,
+ * `[Image #1, 800x600]`) are matched too.
+ *
+ * Detection is deliberately loose: a false positive only defers the send by one
+ * Enter, while a false negative sends the placeholder and loses the pasted text.
+ */
+export const COLLAPSED_BUFFER_MARKER =
+	/\[(?:paste|image)\s*#\d+(?:[,\s][^\]]*)?\]|\u{1F4C4}|\u{1F4F7}|\u{1F3AC}|\u{F15C}|\u{F03E}|\u{F008}|(?<![\w-])(?:txt|img|vid) #[1-9]\d*/iu;
+
+export function hasCollapsedMarker(text: string): boolean {
+	return COLLAPSED_BUFFER_MARKER.test(text);
+}
 
 export type Snippet = {
 	id: string;
@@ -198,8 +219,13 @@ export function assemblePrompt(
 	sections: Section[],
 	isActive: (item: Item) => boolean,
 	editorText: string,
+	/** Sticky snippets arrive through the input handler; a submitted message must not repeat them. */
+	skipSticky = false,
 ): string {
-	const items = sections.flatMap((s) => s.items).filter(isActive);
+	const items = sections
+		.flatMap((s) => s.items)
+		.filter(isActive)
+		.filter((item) => !skipSticky || !item.sticky);
 	const prependSection = sections.find((s) => s.title.startsWith("↑"));
 	const isPrepend = (id: string) => prependSection?.items.some((item) => item.id === id) ?? false;
 
@@ -385,6 +411,9 @@ export function createCockpitComponent(options: {
 export default function (pi: ExtensionAPI): void {
 	let enabled = new Set<string>(); // explicitly turned on
 	let disabled = new Set<string>(); // sticky items explicitly turned off
+	// The cockpit could not read the composer (collapsed paste); the next Enter
+	// submits the real text and this wrapper completes the selection.
+	let pendingCollapsedPaste = false;
 
 	function isActive(item: Item): boolean {
 		if (disabled.has(item.id)) return false;
@@ -443,7 +472,18 @@ export default function (pi: ExtensionAPI): void {
 		enabled = result.enabled;
 		disabled = result.disabled;
 
-		const message = assemblePrompt(sections, isActive, ctx.ui.getEditorText());
+		const editorText = ctx.ui.getEditorText();
+		if (activeItems(sections).length > 0 && hasCollapsedMarker(editorText)) {
+			// The chip holds the pasted text inside the editor; only the normal
+			// submit path expands it. Arm the selection and let the next Enter wrap
+			// the expanded message, keeping the paste intact.
+			pendingCollapsedPaste = true;
+			badges(ctx);
+			ctx.ui.notify("Yapıştırma korunuyor — seçim hazır; mesajı Enter ile gönder", "info");
+			return;
+		}
+
+		const message = assemblePrompt(sections, isActive, editorText);
 		if (!message) {
 			ctx.ui.notify("Nothing selected and the editor is empty", "warning");
 			return;
@@ -482,22 +522,38 @@ export default function (pi: ExtensionAPI): void {
 	});
 
 	// Sticky snippets must reach every typed message, not only cockpit sends.
-	pi.on("input", async (event) => {
+	pi.on("input", async (event, ctx) => {
 		if (event.source === "extension") return { action: "continue" as const };
 		const text = event.text ?? "";
-		if (!text.trim() || text.startsWith("/") || text.startsWith("!")) return { action: "continue" as const };
+		const armed = pendingCollapsedPaste;
+		pendingCollapsedPaste = false;
+
+		if (!text.trim() || text.startsWith("/") || text.startsWith("!")) {
+			if (armed) {
+				reset();
+				badges(ctx);
+			}
+			return { action: "continue" as const };
+		}
+
 		const snippets = loadSnippets();
 		const expanded = expandAlias(text, snippets);
 		const base = expanded ?? text;
 		const { head, tail } = stickyTail(snippets, disabled);
-		if (expanded === null && head.length === 0 && tail.length === 0) return { action: "continue" as const };
-		const next = [...head, base, ...tail].filter(Boolean).join("\n\n");
+		const body = armed ? assemblePrompt(buildSections(), isActive, base, true) : base;
+		if (armed) {
+			reset();
+			badges(ctx);
+		}
+		if (expanded === null && head.length === 0 && tail.length === 0 && !armed) return { action: "continue" as const };
+		const next = [...head, body, ...tail].filter(Boolean).join("\n\n");
 		return { action: "transform" as const, text: next };
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
 		enabled = new Set();
 		disabled = new Set();
+		pendingCollapsedPaste = false;
 		badges(ctx);
 	});
 }

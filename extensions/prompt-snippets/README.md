@@ -26,6 +26,25 @@ A message that starts with `;alias` is expanded when you send it, without openin
 
 The typed remainder stays outside the body: after a prepend snippet, before an append snippet. An unknown alias is left untouched.
 
+## Collapsed pastes
+
+A paste longer than 10 lines or 1000 characters stays in the composer as a chip
+(`📄 #1`, 21 lines); the text itself lives only inside the editor, keyed by that token.
+`getEditorText()` returns the raw buffer, so it yields the chip token — not the pasted
+text. Sending assembled text from it would deliver the token and drop the paste.
+
+When the composer holds a chip, Enter in the cockpit does not send. It keeps the
+selection, leaves the composer untouched, and notifies `Yapıştırma korunuyor`. The
+next Enter in the editor submits the real text — OMP expands the chip before the
+`input` event — and the input handler wraps the selection around it: skill lines
+first, prepend modifiers above the text, append modifiers below. Image chips
+(`📷 #1`) take the same path, so attached images are not dropped either. Sticky
+snippets are added by the input handler and are not repeated.
+
+Chip glyphs follow the active symbol set: unicode `📄 📷 🎬`, nerd `\uF15C \uF03E \uF008`,
+ascii `txt img vid`. Detection is deliberately loose: a false positive costs one extra
+Enter, a false negative would lose the pasted text.
+
 ## Cockpit Sections
 
 ### 1. ↑ Prepend Modifiers

@@ -6,6 +6,7 @@ import {
 	CURATED_SKILLS,
 	expandAlias,
 	formatBadges,
+	hasCollapsedMarker,
 	loadSkills,
 	loadSnippets,
 	stickyTail,
@@ -13,7 +14,9 @@ import {
 	type Item,
 	type ThemeLike,
 } from "./index.js";
+import promptCockpit from "./index.js";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,7 +38,7 @@ const testTheme: ThemeLike = {
 	},
 };
 
-function runTests() {
+async function runTests() {
 	console.log("\x1b[1m=== PROMPT COCKPIT TUI TEST SUITE ===\x1b[0m\n");
 
 	// 1. Snippets loading
@@ -278,6 +281,122 @@ function runTests() {
 	if (expandAlias("dosya düzenle", snippets) !== null) throw new Error("Plain text must not expand");
 	console.log("Alias expansion verified for prepend, append, and unknown aliases.");
 
+	// 8c. Collapsed paste markers
+	console.log("\n\x1b[1m--- 5c. COLLAPSED PASTE MARKER ---\x1b[0m");
+	for (const marker of [
+		"[Paste #1, +44 lines]",
+		"[Paste #2, 1234 chars]",
+		"[paste #1 +13 lines]",
+		"[Image #1, 800x600]",
+		// OMP composer chip tokens: unicode, nerd, and ascii symbol sets.
+		"📄 #1",
+		"📷 #2",
+		"🎬 #3",
+		"\uF15C #4",
+		"\uF03E #5",
+		"txt #6",
+		"img #7",
+		"vid #8",
+	]) {
+		if (!hasCollapsedMarker(`brief:\n\n${marker}`)) throw new Error(`Marker not detected: ${marker}`);
+	}
+	for (const plain of ["dosyayı düzenle", "Paste #1", "[Paste]", "görsel işaretleme [Image]", "txt #0", "img #x", "context #1"]) {
+		if (hasCollapsedMarker(plain)) throw new Error(`False positive for plain text: ${plain}`);
+	}
+	console.log("Collapsed paste/image markers detected; plain text left alone.");
+
+	// 8d. Pending selection: input handler wraps the submitted text, sticky excluded
+	console.log("\n\x1b[1m--- 5d. PENDING WRAPPER ---\x1b[0m");
+	const stickyItem: Item = {
+		id: "snippet:sticky-pending",
+		label: "Sticky Pending",
+		hint: "tmp",
+		body: "sticky pending body",
+		sticky: true,
+	};
+	const pendingSections = sections.map((section) =>
+		section.title.startsWith("↓") ? { ...section, items: [...section.items, stickyItem] } : section,
+	);
+	const pendingActive = (item: Item) =>
+		item.sticky ||
+		item.id.includes("route-first") ||
+		item.id.includes("prove") ||
+		item.id === "skill:plan → kur → kanıtla";
+	const directSend = assemblePrompt(pendingSections, pendingActive, "gerçek yapıştırma metni");
+	if (!directSend.includes("sticky pending body")) throw new Error("Sticky body missing from a direct cockpit send");
+	const pendingWrapped = assemblePrompt(pendingSections, pendingActive, "gerçek yapıştırma metni", true);
+	if (pendingWrapped.includes("sticky pending body")) throw new Error("Pending wrapper must not repeat sticky bodies");
+	if (!pendingWrapped.startsWith("Read ") || !pendingWrapped.includes("ask-pocock/SKILL.md")) {
+		throw new Error(`Skill lines must lead the pending wrapper:\n${pendingWrapped}`);
+	}
+	if (pendingWrapped.indexOf("gerçek yapıştırma metni") < pendingWrapped.indexOf("Route: direct | primary")) {
+		throw new Error(`Prepend modifier must stay above the submitted text:\n${pendingWrapped}`);
+	}
+	if (pendingWrapped.indexOf("gerçek yapıştırma metni") > pendingWrapped.indexOf("Name the smallest command")) {
+		throw new Error(`Append modifiers must stay below the submitted text:\n${pendingWrapped}`);
+	}
+	console.log("Pending wrapper: skills first, prepend above, paste intact, sticky excluded.");
+
+	// 8e. Cockpit send path with a collapsed paste: arm, then wrap on Enter
+	console.log("\n\x1b[1m--- 5e. COCKPIT + COLLAPSED PASTE WIRING ---\x1b[0m");
+	const sent: string[] = [];
+	const notices: string[] = [];
+	let editorCleared = 0;
+	const handlers: Record<string, (event?: unknown, ctx?: unknown) => unknown> = {};
+	const mockPi = {
+		registerShortcut: (key: string, opts: { handler: (ctx?: unknown) => unknown }) => {
+			handlers[`shortcut:${key}`] = opts.handler;
+		},
+		registerCommand: (name: string, opts: { handler: (args?: unknown, ctx?: unknown) => unknown }) => {
+			handlers[`cmd:${name}`] = opts.handler;
+		},
+		on: (event: string, handler: (event?: unknown, ctx?: unknown) => unknown) => {
+			handlers[`on:${event}`] = handler;
+		},
+		sendUserMessage: (message: string) => {
+			sent.push(message);
+		},
+	};
+	// Test double: only the extension members the cockpit path touches.
+	promptCockpit(mockPi as unknown as ExtensionAPI);
+	const cockpitCtx = {
+		isIdle: () => true,
+		ui: {
+			theme: testTheme,
+			notify: (message: string) => {
+				notices.push(message);
+			},
+			setWidget: () => {},
+			setEditorText: () => {
+				editorCleared += 1;
+			},
+			getEditorText: () => "📄 #1",
+			custom: async () => ({ confirmed: true, enabled: new Set(["snippet:route-first.md"]), disabled: new Set() }),
+		},
+	} as unknown as ExtensionContext;
+	await handlers["cmd:snippets"](undefined, cockpitCtx);
+	if (sent.length !== 0) throw new Error(`A collapsed paste must not be sent as a marker: ${sent[0]}`);
+	if (editorCleared !== 0) throw new Error("The cockpit must leave the composer untouched when a paste is collapsed");
+	if (!notices.some((n) => n.includes("Yapıştırma korunuyor"))) throw new Error(`Missing collapsed-paste notice: ${notices.join(" | ")}`);
+	// OMP hands the input event the expanded paste text, not the chip token.
+	const expandedPaste = "kırk dört satırlık brief\n" + Array.from({ length: 20 }, (_, i) => `satır ${i + 1}`).join("\n");
+	const submitted = (await handlers["on:input"](
+		{ text: expandedPaste, source: "interactive" },
+		cockpitCtx,
+	)) as { action?: string; text?: string } | undefined;
+	if (submitted?.action !== "transform") throw new Error(`Armed selection did not wrap the input: ${JSON.stringify(submitted)}`);
+	if (!submitted.text?.includes("kırk dört satırlık brief")) throw new Error("Wrapped input lost the submitted text");
+	if (!submitted.text.includes("satır 20")) throw new Error("Wrapped input lost the expanded paste body");
+	if (submitted.text.includes("📄 #1")) throw new Error("Wrapped input kept the chip token instead of the paste text");
+	if (!submitted.text.includes("Route: direct | primary")) throw new Error("Wrapped input lost the prepend modifier");
+	console.log("Collapsed paste armed the selection; the next Enter wrapped the real text.");
+	const afterArmed = (await handlers["on:input"](
+		{ text: "ikinci mesaj", source: "interactive" },
+		cockpitCtx,
+	)) as { action?: string } | undefined;
+	if (afterArmed?.action !== "continue") throw new Error("The selection must clear after one wrapped submission");
+	console.log("Selection cleared; later messages pass through untouched.");
+
 	// 9. Enter confirm and Esc cancel
 	component.handleInput("\r");
 	if (!finishResult || !finishResult.confirmed) {
@@ -301,4 +420,4 @@ function runTests() {
 	console.log("\n\x1b[32m✔ ALL PROMPT COCKPIT TESTS PASSED SUCCESSFULLY!\x1b[0m\n");
 }
 
-runTests();
+await runTests();
