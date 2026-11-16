@@ -63,8 +63,13 @@ export const CURATED_SKILLS: CuratedSkill[] = [
 	{
 		name: "ask-pocock",
 		label: "plan → kur → kanıtla",
-		description: "ask-pocock + grill-for-unknowns + gauntlet-loop",
-		also: ["grill-for-unknowns", "gauntlet-loop"],
+		description: "ask-pocock + grill + gauntlet-loop",
+		also: ["grill", "gauntlet-loop"],
+	},
+	{
+		name: "grill",
+		label: "fikir doğrula",
+		description: "Formla sıkı sorgula: tasarım ağacı, tur tur sorular, fikir kararı",
 	},
 	{
 		name: "research-before-build",

@@ -13,8 +13,7 @@ Do not install or copy a missing workflow.
 
 ## Routes
 
-- Use `grill-for-unknowns` for unresolved assumptions in a complex plan.
-- Use `grill-me` for a requested plan interview.
+- Use `grill` to interrogate a plan or validate an idea in form rounds; it returns a verdict for ideas and an assumption ledger for plans.
 - Use `wayfinder` for a large effort with unresolved architectural decisions.
 - Use `diagnose-crash` for a process crash.
 - Use `web-debug` for a live frontend failure.
