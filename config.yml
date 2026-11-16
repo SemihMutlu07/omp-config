@@ -37,7 +37,7 @@ modelRoles:
   memory: xai-oauth/grok-4.7
   commit: xai-oauth/grok-4.7
   judge: deepseek/deepseek-v4-flash
-  task: xai-oauth/grok-4.6:high
+  task: xai-oauth/grok-4.7:low
   vision: anthropic/claude-sonnet-5-5
   plan: openai-codex/gpt-6.1-sol:xhigh
   slow: openai-codex/gpt-6.1-sol:high
@@ -49,9 +49,9 @@ cycleOrder:
   - default
 task:
   agentModelOverrides:
-    scout: xai-oauth/grok-4.6:high
+    scout: xai-oauth/grok-4.7:low
     sonic: xai-oauth/grok-4.7
-    task: xai-oauth/grok-4.6:high
+    task: xai-oauth/grok-4.7:low
     reviewer: "@slow"
     security-reviewer: "@slow"
   maxConcurrency: 6
@@ -71,7 +71,6 @@ startup:
 defaultThinkingLevel: high
 enabledModels:
   - xai-oauth/grok-4.7
-  - xai-oauth/grok-4.6
   - openai-codex/gpt-6.1-sol
   - openai-codex/gpt-6-astra
   - openai-codex/gpt-6-luna
@@ -95,15 +94,15 @@ retry:
   fallbackChains:
     plan:
       - openai-codex/gpt-6.1-sol:xhigh
-      - xai-oauth/grok-4.6:high
+      - xai-oauth/grok-4.7:low
     slow:
       - openai-codex/gpt-6.1-sol:high
-      - xai-oauth/grok-4.6:high
+      - xai-oauth/grok-4.7:low
       - deepseek/deepseek-v4-flash:high
     advisor:
-      - xai-oauth/grok-4.6:high
+      - xai-oauth/grok-4.7:low
     task:
-      - xai-oauth/grok-4.6:high
+      - xai-oauth/grok-4.7:low
       - deepseek/deepseek-v4-flash:high
     judge:
       - xai-oauth/grok-4.7
