@@ -4,6 +4,7 @@ import {
 	buildSections,
 	createCockpitComponent,
 	CURATED_SKILLS,
+	expandAlias,
 	formatBadges,
 	loadSkills,
 	loadSnippets,
@@ -126,10 +127,9 @@ function runTests() {
 		"[x] Dil — Her cevapta tek okumalı düz dil",
 		"🧩 Skills",
 		"0/4",
-		"ask-pocock — Uygun yüklü iş akışını seç",
 		"plan → kur → kanıtla",
 		"research-before-build",
-		"gauntlet-loop",
+		"delege et — Okuma/taramayı alt ajana ver",
 		"↑↓ gez · 1-3 bölüm · Space seç · c temizle · Tab detay · Enter gönder · Esc iptal",
 		"2/8",
 	]) {
@@ -257,6 +257,27 @@ function runTests() {
 	if (tail.head.length !== 0) throw new Error("Sticky head should be empty");
 	if (tail.tail.length !== 2) throw new Error(`Expected 2 sticky tail items, got ${tail.tail.length}`);
 	console.log("stickyTail verified.");
+
+	// 8b. Alias expansion
+	console.log("\n\x1b[1m--- 5b. ALIAS EXPANSION ---\x1b[0m");
+	const svExpanded = expandAlias(";sv", snippets);
+	if (!svExpanded || !svExpanded.includes("Name the smallest command")) {
+		throw new Error(";sv did not expand to the Kanıtla body");
+	}
+	const routeExpanded = expandAlias(";route dosyayı düzenle", snippets);
+	if (!routeExpanded || routeExpanded.indexOf("Before your first tool call") !== 0) {
+		throw new Error(`;route must put the body first:\n${routeExpanded}`);
+	}
+	if (routeExpanded.indexOf("dosyayı düzenle") < routeExpanded.indexOf("When unsure between the two")) {
+		throw new Error(`;route must keep the typed text below the body:\n${routeExpanded}`);
+	}
+	const appendExpanded = expandAlias(";dele bu 10 dosyayı tara", snippets);
+	if (!appendExpanded || appendExpanded.indexOf("Give the repetitive") < appendExpanded.indexOf("bu 10 dosyayı tara")) {
+		throw new Error(`Append alias must keep the typed text above the body:\n${appendExpanded}`);
+	}
+	if (expandAlias(";nope bir şey", snippets) !== null) throw new Error("Unknown alias must not expand");
+	if (expandAlias("dosya düzenle", snippets) !== null) throw new Error("Plain text must not expand");
+	console.log("Alias expansion verified for prepend, append, and unknown aliases.");
 
 	// 9. Enter confirm and Esc cancel
 	component.handleInput("\r");

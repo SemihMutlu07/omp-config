@@ -14,22 +14,34 @@ Unified selector for prompt modifiers (Prepend & Append) and curated skills, mir
 
 Active selections appear as badge pills above the editor (e.g. `[Kısa ve görsel] [Dil]`).
 
+### Alias typing
+
+A message that starts with `;alias` is expanded when you send it, without opening the cockpit:
+
+| Type | Expands to |
+|---|---|
+| `;sv` | **Kanıtla** body (append) |
+| `;dele` | **Delege et** body (append) |
+| `;route` | **Route First** body (prepend) |
+
+The typed remainder stays outside the body: after a prepend snippet, before an append snippet. An unknown alias is left untouched.
+
 ## Cockpit Sections
 
 ### 1. ↑ Prepend Modifiers
-- **Route First**: Before the first tool call, one line `Route: direct | primary — <reason>`.
+- **Route First** (`;route`): Before the first tool call, one line `Route: direct | primary — <reason>`.
 
 ### 2. ↓ Append Modifiers
 - **Kanıtla** (`;sv`): Smallest disproving command with quoted output; for UI work also loading/empty/error states at both extreme viewports.
 - **Kısa ve görsel** (`;kisa`, sticky): First line the answer, then only the decision-relevant part as a table or diagram.
 - **Dil** (`;dil`, sticky): Her cevapta tek okumalı düz dil (ISO 24495-1 / ASD-STE100).
+- **Delege et** (`;dele`): Tekrarlı okuma, tarama ve mekanik düzenlemeyi alt ajana ver; karar, review ve commit ana oturumda kalır.
 
 ### 3. 🧩 Skills
-Curated launcher, not a full skill browser:
-- **ask-pocock**: Routes to a loaded workflow; never installs a missing skill.
+Curated launcher, not a full skill browser. No skill appears in two rows:
 - **plan → kur → kanıtla**: Loads `ask-pocock`, `grill-for-unknowns`, `gauntlet-loop` together.
 - **research-before-build**: "X yapmak istiyorum" → önce mevcut örnekler ve seçenekler, sonra seçileni uyarla.
-- **gauntlet-loop**: Spec → implement → independent review → runtime proof.
+- **delege et** (`delegate-wave`): Okuma/taramayı alt ajana dağıt, sonucu ana oturumda doğrula.
 
 ## Sticky Snippets
 

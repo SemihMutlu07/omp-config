@@ -32,6 +32,7 @@ export type Snippet = {
 	placement: "prepend" | "append";
 	order: number;
 	sticky: boolean;
+	alias?: string;
 	body: string;
 };
 
@@ -59,7 +60,6 @@ export type CuratedSkill = {
 
 /** Curated skills, mirrors the cockpit list. Each name must exist on disk. */
 export const CURATED_SKILLS: CuratedSkill[] = [
-	{ name: "ask-pocock", label: "ask-pocock", description: "Uygun yüklü iş akışını seç" },
 	{
 		name: "ask-pocock",
 		label: "plan → kur → kanıtla",
@@ -71,7 +71,11 @@ export const CURATED_SKILLS: CuratedSkill[] = [
 		label: "research-before-build",
 		description: "Önce mevcut örnekleri araştır, seçenek göster",
 	},
-	{ name: "gauntlet-loop", label: "gauntlet-loop", description: "Spec → uygula → review → runtime" },
+	{
+		name: "delegate-wave",
+		label: "delege et",
+		description: "Okuma/taramayı alt ajana ver; karar ve review ana oturumda",
+	},
 ];
 
 export function parseSnippet(file: string, raw: string): Snippet | null {
@@ -95,6 +99,7 @@ export function parseSnippet(file: string, raw: string): Snippet | null {
 		placement: meta.placement === "prepend" ? "prepend" : "append",
 		order: Number.isFinite(order) ? order : 9999,
 		sticky: meta.sticky === "true",
+		alias: meta.alias ? meta.alias.replace(/^;/, "").toLowerCase() : undefined,
 		body,
 	};
 }
@@ -112,6 +117,24 @@ export function loadSnippets(customDir: string = SNIPPET_DIR): Snippet[] {
 		}
 	}
 	return snippets.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+}
+
+/**
+ * Expands a leading `;alias` token into the snippet body. Returns null when the
+ * text is not an alias or no snippet declares it, so callers can pass the text
+ * through untouched. Alias wins over editor text order: a prepend snippet keeps
+ * the typed remainder below it, an append snippet keeps it above.
+ */
+export function expandAlias(text: string, snippets: Snippet[] = loadSnippets()): string | null {
+	const match = text.match(/^\s*;([\w-]+)(?:\s+([\s\S]*))?$/);
+	if (!match) return null;
+	const alias = match[1].toLowerCase();
+	const snippet = snippets.find((s) => s.alias === alias);
+	if (!snippet) return null;
+	const rest = (match[2] ?? "").trim();
+	return snippet.placement === "prepend"
+		? [snippet.body, rest].filter(Boolean).join("\n\n")
+		: [rest, snippet.body].filter(Boolean).join("\n\n");
 }
 
 export function skillPath(name: string): string {
@@ -458,9 +481,12 @@ export default function (pi: ExtensionAPI): void {
 		if (event.source === "extension") return { action: "continue" as const };
 		const text = event.text ?? "";
 		if (!text.trim() || text.startsWith("/") || text.startsWith("!")) return { action: "continue" as const };
-		const { head, tail } = stickyTail(loadSnippets(), disabled);
-		if (head.length === 0 && tail.length === 0) return { action: "continue" as const };
-		const next = [...head, text, ...tail].filter(Boolean).join("\n\n");
+		const snippets = loadSnippets();
+		const expanded = expandAlias(text, snippets);
+		const base = expanded ?? text;
+		const { head, tail } = stickyTail(snippets, disabled);
+		if (expanded === null && head.length === 0 && tail.length === 0) return { action: "continue" as const };
+		const next = [...head, base, ...tail].filter(Boolean).join("\n\n");
 		return { action: "transform" as const, text: next };
 	});
 
