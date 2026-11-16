@@ -14,6 +14,9 @@ import {
 	type ThemeLike,
 } from "./index.js";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const testTheme: ThemeLike = {
 	fg(color: string, text: string): string {
@@ -37,27 +40,27 @@ function runTests() {
 
 	// 1. Snippets loading
 	const snippets = loadSnippets();
-	if (snippets.length !== 4) {
-		throw new Error(`Expected exactly 4 snippets, got ${snippets.length}`);
+	if (snippets.length !== 3) {
+		throw new Error(`Expected exactly 3 snippets, got ${snippets.length}`);
 	}
 	const snippetIds = snippets.map((s) => s.id);
-	for (const expected of ["route-first.md", "prove.md", "short-visual.md", "dil.md"]) {
+	for (const expected of ["route-first.md", "prove.md", "delege-et.md"]) {
 		if (!snippetIds.includes(expected)) {
 			throw new Error(`Missing expected snippet: ${expected}`);
 		}
 	}
 	console.log(`Loaded ${snippets.length} curated snippets successfully: ${snippetIds.join(", ")}`);
 
-	// Verify sticky snippets
-	const stickySnippets = snippets.filter((s) => s.sticky);
-	if (stickySnippets.length !== 2) {
-		throw new Error(`Expected exactly 2 sticky snippets, got ${stickySnippets.length}`);
+	// No snippet is sticky: nothing is preselected and nothing auto-appends.
+	if (snippets.some((s) => s.sticky)) {
+		throw new Error(`Catalog must not preselect snippets: ${snippets.filter((s) => s.sticky).map((s) => s.id).join(", ")}`);
 	}
-	const stickyIds = stickySnippets.map((s) => s.id);
-	if (!stickyIds.includes("short-visual.md") || !stickyIds.includes("dil.md")) {
-		throw new Error(`Unexpected sticky snippets: ${stickyIds.join(", ")}`);
-	}
-	console.log(`Sticky snippets verified: ${stickyIds.join(", ")}`);
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "snippets-"));
+	fs.writeFileSync(path.join(tmpDir, "sticky.md"), "---\nname: Sticky Test\ndescription: tmp\nplacement: append\norder: 99\nsticky: true\n---\nsticky body\n");
+	const tmpTail = stickyTail(loadSnippets(tmpDir));
+	if (tmpTail.tail.length !== 1) throw new Error(`Sticky mechanism broken: tail ${tmpTail.tail.length}`);
+	fs.rmSync(tmpDir, { recursive: true, force: true });
+	console.log("Sticky mechanism verified through a temporary catalog.");
 
 	// 2. Curated skills loading
 	const skills = loadSkills();
@@ -77,7 +80,7 @@ function runTests() {
 	if (!skillSec.title.startsWith("🧩 Skills")) throw new Error(`Wrong skills title: ${skillSec.title}`);
 
 	if (prependSec.items.length !== 1) throw new Error(`Prepend items count wrong: ${prependSec.items.length}`);
-	if (appendSec.items.length !== 3) throw new Error(`Append items count wrong: ${appendSec.items.length}`);
+	if (appendSec.items.length !== 2) throw new Error(`Append items count wrong: ${appendSec.items.length}`);
 	if (skillSec.items.length !== 4) throw new Error(`Skill items count wrong: ${skillSec.items.length}`);
 	console.log(`Sections built: ${sections.map((s) => `${s.title} (${s.items.length})`).join(", ")}`);
 
@@ -86,9 +89,9 @@ function runTests() {
 	const allItems = sections.flatMap((s) => s.items);
 	const defaultActive = (item: Item) => item.sticky;
 	const defaultBadges = formatBadges(sections, defaultActive, testTheme);
-	console.log("Default badges:", defaultBadges[0]);
-	if (!defaultBadges[0].includes("Kısa ve görsel") || !defaultBadges[0].includes("Dil")) {
-		throw new Error("Default badges do not show sticky items!");
+	console.log("Default badges:", defaultBadges.length === 0 ? "(none)" : defaultBadges[0]);
+	if (defaultBadges.length !== 0) {
+		throw new Error(`No snippet may be preselected: ${defaultBadges.join(", ")}`);
 	}
 	const emptyBadges = formatBadges(sections, () => false, testTheme);
 	if (emptyBadges.length !== 0) throw new Error("Empty active items must produce empty badges");
@@ -121,17 +124,16 @@ function runTests() {
 		"0/1",
 		"Route First — Okumadan önce rota seç: direct / primary",
 		"↓ Append Modifiers",
-		"2/3",
+		"0/2",
 		"[ ] Kanıtla — Çürütücü komutu koş",
-		"[x] Kısa ve görsel — İlk satırda sonuç",
-		"[x] Dil — Her cevapta tek okumalı düz dil",
 		"🧩 Skills",
 		"0/4",
 		"plan → kur → kanıtla",
+		"fikir doğrula",
 		"research-before-build",
 		"delege et — Okuma/taramayı alt ajana ver",
 		"↑↓ gez · 1-3 bölüm · Space seç · c temizle · Tab detay · Enter gönder · Esc iptal",
-		"2/8",
+		"0/7",
 	]) {
 		if (!flat90.includes(needle)) {
 			throw new Error(`Rendered cockpit missing text: "${needle}"`);
@@ -156,13 +158,13 @@ function runTests() {
 			}
 		}
 		const flat = lines.join(" ").replace(/\x1b\[[0-9;]*m/g, "").replace(/\s+/g, " ");
-		for (const needle of ["Çürütücü komutu", "Okumadan önce rota", "İlk satırda sonuç"]) {
+		for (const needle of ["Çürütücü komutu", "Okumadan önce rota"]) {
 			if (!flat.includes(needle)) {
 				throw new Error(`Description text lost at width ${width}: "${needle}"`);
 			}
 		}
 		if (width >= 90) {
-			for (const needle of ["tablo/diyagram", "tek okumalı düz dil"]) {
+			for (const needle of ["iki viewport", "direct / primary"]) {
 				if (!flat.includes(needle)) {
 					throw new Error(`Description text lost at width ${width}: "${needle}"`);
 				}
@@ -188,25 +190,23 @@ function runTests() {
 	if (component.cursor !== 1) throw new Error(`Jump '2' failed, cursor: ${component.cursor}`);
 
 	component.handleInput("3");
-	if (component.cursor !== 4) throw new Error(`Jump '3' failed, cursor: ${component.cursor}`);
+	if (component.cursor !== 3) throw new Error(`Jump '3' failed, cursor: ${component.cursor}`);
 	console.log("Section jump keys 1, 2, 3 verified.");
 
-	// Toggle sticky item off:
-	// Item at index 2 is "Kısa ve görsel" (sticky)
-	component.cursor = 2;
-	const kisaItem = component.items[2];
-	if (kisaItem.label !== "Kısa ve görsel") throw new Error("Item at index 2 is not Kısa ve görsel");
-	if (!component.isActive(kisaItem)) throw new Error("Kısa ve görsel should be active initially");
+	// Toggle an append modifier: item at index 1 is "Kanıtla" (not sticky)
+	component.cursor = 1;
+	const proveItem = component.items[1];
+	if (proveItem.label !== "Kanıtla") throw new Error("Item at index 1 is not Kanıtla");
+	if (component.isActive(proveItem)) throw new Error("Kanıtla must start inactive");
 
 	component.handleInput(" "); // Space
-	if (component.isActive(kisaItem)) throw new Error("Kısa ve görsel should be disabled after Space");
-	if (!component.working.disabled.has(kisaItem.id)) throw new Error("disabled set missing kisaItem");
-	console.log("Sticky toggle off verified.");
+	if (!component.isActive(proveItem)) throw new Error("Space did not enable Kanıtla");
+	console.log("Append toggle on verified.");
 
-	// Space again re-enables it
+	// Space again disables it
 	component.handleInput(" ");
-	if (!component.isActive(kisaItem)) throw new Error("Kısa ve görsel should be re-enabled after second Space");
-	console.log("Sticky toggle on verified.");
+	if (component.isActive(proveItem)) throw new Error("Second Space did not disable Kanıtla");
+	console.log("Append toggle off verified.");
 
 	// Test 'c' clear key:
 	component.handleInput("c");
@@ -216,20 +216,20 @@ function runTests() {
 	}
 	console.log("'c' key cleared all active selections.");
 
-	// Press 'c' again to restore default sticky selections
+	// Press 'c' again: nothing is sticky, so nothing comes back
 	component.handleInput("c");
 	const activeCountAfterRestore = component.items.filter(component.isActive).length;
-	if (activeCountAfterRestore !== 2) {
-		throw new Error(`Expected 2 active items after restore 'c', got ${activeCountAfterRestore}`);
+	if (activeCountAfterRestore !== 0) {
+		throw new Error(`Expected 0 active items after restore 'c', got ${activeCountAfterRestore}`);
 	}
-	console.log("'c' key restored default sticky selections when pressed again.");
+	console.log("'c' key restored no default selections because no snippet is sticky.");
 
 	// 7. Tab to detail view
 	console.log("\n\x1b[1m--- 4. TAB DETAIL VIEW ---\x1b[0m");
 	component.handleInput("\t");
 	if (!component.detail) throw new Error("Tab did not enable detail view");
 	const detailLines = component.render(90);
-	if (!detailLines.some((l) => l.includes("First line: the answer"))) {
+	if (!detailLines.some((l) => l.includes("Name the smallest command"))) {
 		throw new Error("Detail view does not show snippet body");
 	}
 	component.handleInput("\t");
@@ -240,14 +240,13 @@ function runTests() {
 	console.log("\n\x1b[1m--- 5. PROMPT ASSEMBLY & STICKY TAIL ---\x1b[0m");
 	const assembled = assemblePrompt(
 		sections,
-		(item) => item.id.includes("route-first") || item.sticky,
+		(item) => item.id.includes("route-first") || item.id.includes("prove"),
 		"dosyayı düzenle",
 	);
 	if (
 		!assembled.includes("Route: direct | primary") ||
 		!assembled.includes("dosyayı düzenle") ||
-		!assembled.includes("First line: the answer") ||
-		!assembled.includes("Write so the text has one reading only")
+		!assembled.includes("Name the smallest command")
 	) {
 		throw new Error(`Assembled prompt missing parts:\n${assembled}`);
 	}
@@ -255,7 +254,7 @@ function runTests() {
 
 	const tail = stickyTail(snippets);
 	if (tail.head.length !== 0) throw new Error("Sticky head should be empty");
-	if (tail.tail.length !== 2) throw new Error(`Expected 2 sticky tail items, got ${tail.tail.length}`);
+	if (tail.tail.length !== 0) throw new Error(`Expected no sticky tail items, got ${tail.tail.length}`);
 	console.log("stickyTail verified.");
 
 	// 8b. Alias expansion
