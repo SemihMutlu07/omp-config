@@ -5,7 +5,8 @@ import { join } from "node:path";
 import extension, {
 	applyEntry,
 	assistantText,
-	classifyNext,
+	deriveRecord,
+	describeActivity,
 	formatEntry,
 	formatIntent,
 	parseClosingBlock,
@@ -14,6 +15,12 @@ import extension, {
 
 const roots = mkdtempSync(join(tmpdir(), "kasa-handoff-"));
 afterAll(() => rmSync(roots, { recursive: true, force: true }));
+
+// Handoff files are named by local date; toISOString would be wrong near midnight.
+function localDay(): string {
+	const now = new Date();
+	return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
 
 function vault(): string {
 	const root = mkdtempSync(join(roots, "vault-"));
@@ -111,154 +118,126 @@ describe("handoff write", () => {
 	});
 });
 
-describe("session stop handler", () => {
-	test("writes a complete block for the main agent", () => {
-		const { registered, main } = handlers();
-		const root = vault();
-		process.env.KASA_ROOT = root;
-		try {
-			registered.get("session_stop")?.({ last_assistant_message: message(blockText), stop_hook_active: false }, main);
-			const files = readFileSync(join(root, "handoff", `${new Date().toISOString().slice(0, 10)}.md`), "utf8");
-			expect(files).toContain("Yaptım: kasa-handoff eklentisi yazıldı");
-		} finally {
-			delete process.env.KASA_ROOT;
-		}
+describe("derived record", () => {
+	const none = { files: [], commands: 0, tools: 0 };
+
+	test("first sentence is the result, activity is the proof, nothing pending is yok", () => {
+		const text = "**Eklenti artık kapanış satırı istemiyor.** Testler geçti.\n\n- index.ts değişti";
+		expect(deriveRecord(text, { files: ["extensions/kasa-handoff/index.ts"], commands: 2, tools: 3 })).toEqual({
+			done: "Eklenti artık kapanış satırı istemiyor.",
+			proof: "dosya: extensions/kasa-handoff/index.ts; komut: 2",
+			next: "yok",
+		});
 	});
 
-	test("a tool turn without the block asks for one repair turn", () => {
-		const { registered, main } = handlers();
-		registered.get("turn_end")?.({ toolResults: [{}] }, main);
-		registered.get("turn_end")?.({ toolResults: [] }, main);
-		const result = registered.get("session_stop")?.(
-			{ last_assistant_message: message("Sadece düz yazı."), stop_hook_active: false },
-			main,
-		) as { continue?: boolean; additionalContext?: string } | undefined;
-		expect(result?.continue).toBe(true);
-		expect(result?.additionalContext).toContain("Kapanış bloğu eksik");
+	test("a closing request to the user becomes the next step", () => {
+		const record = deriveRecord("Taslak hazır.\nDiff'e bakıp onaylarsan birleştiririm.", none);
+		expect(record?.next).toBe("Diff'e bakıp onaylarsan birleştiririm.");
+		expect(deriveRecord("Taslak hazır. Hangisini seçelim?", none)?.next).toBe("Hangisini seçelim?");
+		expect(deriveRecord("Taslak hazır. Senden bir şey gerekmiyor.", none)?.next).toBe("yok");
 	});
 
-	test("no repair turn when a stop hook is already active", () => {
-		const { registered, main } = handlers();
-		registered.get("turn_end")?.({ toolResults: [{}] }, main);
-		expect(
-			registered.get("session_stop")?.({ last_assistant_message: message("Düz yazı."), stop_hook_active: true }, main),
-		).toBeUndefined();
+	test("labeled lines still win when the reply has them", () => {
+		expect(deriveRecord(blockText, none)).toEqual({ done: "kasa-handoff eklentisi yazıldı", proof: "bun test exit 0", next: "yok" });
 	});
 
-	test("subagents never write or continue", () => {
-		const { registered, sub } = handlers();
-		registered.get("turn_end")?.({ toolResults: [{}] }, sub);
-		expect(registered.get("session_stop")?.({ last_assistant_message: message(blockText), stop_hook_active: false }, sub))
-			.toBeUndefined();
+	test("code fences and empty replies are skipped", () => {
+		expect(deriveRecord("```\nrm -rf x\n```\nTemizlik bitti.", none)?.done).toBe("Temizlik bitti.");
+		expect(deriveRecord("   ", none)).toBeNull();
+	});
+
+	test("activity text stays short", () => {
+		const files = ["a", "b", "c", "d", "e", "f"];
+		expect(describeActivity({ files, commands: 0, tools: 6 })).toBe("dosya: c, d, e, f (+2)");
+		expect(describeActivity({ files: [], commands: 0, tools: 2 })).toBe("araç çağrısı: 2");
+		expect(describeActivity(none)).toBe("araç kaydı yok");
 	});
 });
 
-describe("next-step gate", () => {
-	const withNext = (next: string) =>
-		message(["İş bitti.", "Yaptım: x", "Kanıt: y", `Sırada: ${next}`].join("\n"));
-	const park = (registered: Map<string, Handler>, main: Context) => {
+describe("session stop handler", () => {
+	const today = (root: string) => join(root, "handoff", `${localDay()}.md`);
+	const withRoot = (run: (root: string) => void) => {
 		const root = vault();
 		process.env.KASA_ROOT = root;
-		registered.get("turn_end")?.({ toolResults: [{}] }, main);
-		return root;
+		try {
+			run(root);
+		} finally {
+			delete process.env.KASA_ROOT;
+		}
 	};
 
-	test("finished, human-only, defaulted and agent-owned steps pass", () => {
-		expect(classifyNext("yok")).toEqual({ ok: true, owner: "none" });
-		expect(classifyNext("bitti.")).toEqual({ ok: true, owner: "none" });
-		expect(classifyNext("Semih OMP içinde `/mcp reauth notion` çalıştırır").owner).toBe("human");
-		expect(classifyNext("Telefonda Tailscale'i aç").owner).toBe("human");
-		expect(classifyNext("Cloudflare'a taşıma; varsayılan: ayrı iş").owner).toBe("default");
-		expect(classifyNext("Sonraki turda testi koşarım").owner).toBe("agent");
-	});
-
-	test("a hand-back is open even when it opens with yok", () => {
-		expect(classifyNext("yok — K-1 satırını eklemek senin kararın").ok).toBe(false);
-		expect(classifyNext("Faz 1'i benim yazmam mı, senin kurman mı — tek kelime yeter").ok).toBe(false);
-		expect(classifyNext("Kasa doctor temizliği ve Grok hata analizi").ok).toBe(false);
-		expect(classifyNext("Telefonda token gireyim mi?").ok).toBe(false);
-		expect(classifyNext("").owner).toBe("none");
-	});
-
-	test("an open step blocks once, and agent_start does not arm it again", () => {
-		const { registered, main } = handlers();
-		park(registered, main);
-		try {
-			const blocked = registered.get("session_stop")?.(
-				{ last_assistant_message: withNext("Karar sende: hangi aday skill olsun"), stop_hook_active: false },
+	test("a tool run writes a derived record and never blocks or continues", () => {
+		withRoot((root) => {
+			const { registered, main } = handlers();
+			registered.get("tool_call")?.({ toolName: "edit", input: { path: "AGENTS.md" } }, main);
+			registered.get("tool_call")?.({ toolName: "bash", input: { command: "bun test" } }, main);
+			registered.get("turn_end")?.({ toolResults: [{}, {}] }, main);
+			const result = registered.get("session_stop")?.(
+				{ last_assistant_message: message("Kural güncellendi. Testler geçti."), stop_hook_active: false },
 				main,
-			) as { decision?: string; reason?: string } | undefined;
-			expect(blocked?.decision).toBe("block");
-			expect(blocked?.reason).toContain("Sırada");
-			registered.get("agent_start")?.({}, main);
-			expect(
-				registered.get("session_stop")?.(
-					{ last_assistant_message: withNext("Karar sende: hangi aday skill olsun"), stop_hook_active: false },
-					main,
-				),
-			).toBeUndefined();
-			registered.get("input")?.({ text: "yeni istek", source: "interactive" }, main);
-			registered.get("turn_end")?.({ toolResults: [{}] }, main);
-			expect(
-				(registered.get("session_stop")?.(
-					{ last_assistant_message: withNext("Karar sende: hangi aday"), stop_hook_active: false },
-					main,
-				) as { decision?: string } | undefined)?.decision,
-			).toBe("block");
-		} finally {
-			delete process.env.KASA_ROOT;
-		}
-	});
-
-	test("a closed next step is recorded without a repair turn", () => {
-		const { registered, main } = handlers();
-		const root = park(registered, main);
-		try {
-			expect(
-				registered.get("session_stop")?.(
-					{ last_assistant_message: withNext("varsayılan: ayrı iş"), stop_hook_active: false },
-					main,
-				),
-			).toBeUndefined();
-			expect(readFileSync(join(root, "handoff", `${new Date().toISOString().slice(0, 10)}.md`), "utf8")).toContain(
-				"varsayılan: ayrı iş",
 			);
-		} finally {
-			delete process.env.KASA_ROOT;
-		}
+			expect(result).toBeUndefined();
+			const text = readFileSync(today(root), "utf8");
+			expect(text).toContain("Yaptım: Kural güncellendi. | Kanıt: dosya: AGENTS.md; komut: 1 | Sırada: yok");
+		});
 	});
 
-	test("a final text turn still blocks when an earlier turn used a tool", () => {
-		const { registered, main } = handlers();
-		park(registered, main);
-		try {
-			registered.get("turn_end")?.({ toolResults: [] }, main);
+	test("a labeled block is still recorded as written", () => {
+		withRoot((root) => {
+			const { registered, main } = handlers();
 			expect(
-				(registered.get("session_stop")?.(
-					{ last_assistant_message: withNext("Karar sende: hangisi"), stop_hook_active: false },
-					main,
-				) as { decision?: string } | undefined)?.decision,
-			).toBe("block");
-		} finally {
-			delete process.env.KASA_ROOT;
-		}
-	});
-
-	test("a chat run does not block an ownerless next step", () => {
-		const { registered, main } = handlers();
-		const root = vault();
-		process.env.KASA_ROOT = root;
-		try {
-			registered.get("turn_end")?.({ toolResults: [] }, main);
-			expect(
-				registered.get("session_stop")?.(
-					{ last_assistant_message: withNext("Karar sende: hangisi"), stop_hook_active: false },
-					main,
-				),
+				registered.get("session_stop")?.({ last_assistant_message: message(blockText), stop_hook_active: false }, main),
 			).toBeUndefined();
-		} finally {
-			delete process.env.KASA_ROOT;
-		}
+			expect(readFileSync(today(root), "utf8")).toContain("Yaptım: kasa-handoff eklentisi yazıldı");
+		});
+	});
+
+	test("an ownerless next step is recorded, not sent back", () => {
+		withRoot((root) => {
+			const { registered, main } = handlers();
+			registered.get("turn_end")?.({ toolResults: [{}] }, main);
+			const result = registered.get("session_stop")?.(
+				{ last_assistant_message: message("Yaptım: x\nKanıt: y\nSırada: Karar sende: hangisi"), stop_hook_active: false },
+				main,
+			);
+			expect(result).toBeUndefined();
+			expect(readFileSync(today(root), "utf8")).toContain("Sırada: Karar sende: hangisi");
+		});
+	});
+
+	test("a chat run without tools writes nothing", () => {
+		withRoot((root) => {
+			const { registered, main } = handlers();
+			registered.get("turn_end")?.({ toolResults: [] }, main);
+			registered.get("session_stop")?.({ last_assistant_message: message("Sadece düz yazı."), stop_hook_active: false }, main);
+			expect(() => readFileSync(today(root), "utf8")).toThrow();
+		});
+	});
+
+	test("a new prompt clears the previous run's activity", () => {
+		withRoot((root) => {
+			const { registered, main } = handlers();
+			registered.get("input")?.({ text: "ilk", source: "interactive" }, main);
+			registered.get("tool_call")?.({ toolName: "write", input: { path: "eski.md" } }, main);
+			registered.get("input")?.({ text: "ikinci", source: "interactive" }, main);
+			registered.get("tool_call")?.({ toolName: "write", input: { path: "yeni.md" } }, main);
+			registered.get("session_stop")?.({ last_assistant_message: message("Yeni dosya yazıldı."), stop_hook_active: false }, main);
+			const text = readFileSync(today(root), "utf8");
+			expect(text).toContain("Kanıt: dosya: yeni.md");
+			expect(text).not.toContain("eski.md");
+		});
+	});
+
+	test("subagents never write or continue", () => {
+		withRoot((root) => {
+			const { registered, sub } = handlers();
+			registered.get("tool_call")?.({ toolName: "edit", input: { path: "x" } }, sub);
+			registered.get("turn_end")?.({ toolResults: [{}] }, sub);
+			expect(
+				registered.get("session_stop")?.({ last_assistant_message: message(blockText), stop_hook_active: false }, sub),
+			).toBeUndefined();
+			expect(() => readFileSync(today(root), "utf8")).toThrow();
+		});
 	});
 });
 
@@ -307,12 +286,12 @@ describe("accumulation and intent", () => {
 			input?.({ text: "/model", source: "interactive" }, main);
 			input?.({ text: "ilk gerçek istek", source: "interactive" }, main);
 			input?.({ text: "ikinci mesaj", source: "interactive" }, main);
-			const file = readFileSync(join(root, "handoff", `${new Date().toISOString().slice(0, 10)}.md`), "utf8");
+			const file = readFileSync(join(root, "handoff", `${localDay()}.md`), "utf8");
 			expect(file).toContain('Niyet: "ilk gerçek istek"');
 			expect(file).not.toContain("ikinci mesaj");
 			registered.get("session_start")?.({}, main);
 			input?.({ text: "yeni oturum istegi", source: "interactive" }, main);
-			expect(readFileSync(join(root, "handoff", `${new Date().toISOString().slice(0, 10)}.md`), "utf8")).toContain("yeni oturum istegi");
+			expect(readFileSync(join(root, "handoff", `${localDay()}.md`), "utf8")).toContain("yeni oturum istegi");
 		} finally {
 			delete process.env.KASA_ROOT;
 		}
@@ -324,7 +303,7 @@ describe("accumulation and intent", () => {
 		process.env.KASA_ROOT = root;
 		try {
 			registered.get("input")?.({ text: "alt ajan", source: "interactive" }, sub);
-			expect(() => readFileSync(join(root, "handoff", `${new Date().toISOString().slice(0, 10)}.md`), "utf8")).toThrow();
+			expect(() => readFileSync(join(root, "handoff", `${localDay()}.md`), "utf8")).toThrow();
 		} finally {
 			delete process.env.KASA_ROOT;
 		}

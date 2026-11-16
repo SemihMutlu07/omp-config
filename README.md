@@ -281,7 +281,7 @@ omp-config/
 │   ├── herdr-omp-agent-state.ts # Herdr orkestrasyon entegrasyonu
 │   ├── bash-guard/         # Bash komut güvenlik filtresi
 │   ├── kasa-context/       # Kasa kararları ve son devri oturum başına enjekte eder
-│   ├── kasa-handoff/       # Tur kapanışını günlük devir dosyasına yazar
+│   ├── kasa-handoff/       # Tur kaydını sessizce günlük devir dosyasına yazar
 │   └── prompt-snippets/    # Hızlı komut ve snippet kütüphanesi
 └── skills/                 # Yalnız OMP'ye özel skill kaynakları; paylaşılan depo bunlara link verir
     ├── ask-pocock/

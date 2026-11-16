@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Claude Code Stop hook: persist the turn-closing block into today's Kasa handoff.
+"""Claude Code Stop hook: write a silent turn record into today's Kasa handoff.
 
-The agent's last answer is read from the transcript. A complete closing block
-(`Yaptım:` / `Kanıt:` / `Sırada:`) is written into the marked block near the top
-of ``$KASA_ROOT/handoff/YYYY-MM-DD.md``, which Kasa context injects at the next
-session start. A work turn that ends without the block gets one continuation
-turn to close itself. A hook failure never blocks the session.
+The reply has no required format. The hook reads the transcript and derives the
+record itself: the first sentence of the last answer (`Yaptım`), the files written
+and commands run since the last user prompt (`Kanıt`), and the last sentence when it
+asks the user for something (`Sırada`, otherwise `yok`). Labeled lines in the answer
+still win. The record goes into the marked block near the top of
+``$KASA_ROOT/handoff/YYYY-MM-DD.md``, which Kasa context injects at the next session
+start. The hook never blocks the session and never asks for a continuation turn.
 """
 
 from __future__ import annotations
@@ -26,10 +28,13 @@ INTENT_KEEP = 2
 BLOCK_BUDGET = 1000
 ENTRY_BYTES = 450
 NEXT_BYTES = 200
-NUDGE = (
-    "Kapanış bloğu eksik. Cevabını bir kez oku; en sona tam olarak şu üç satırı ekle: "
-    "`Yaptım: …`, `Kanıt: …`, `Sırada: …`. Doğrulamadığın işe bitmiş deme, yeni iş açma."
+FILE_KEEP = 4
+ASKS_USER = re.compile(
+    r"(\?\s*$|\bsen(den|in|i)?\b|\bsana\b|semih|onay|karar|istersen|cihaz|telefon|iphone|giri[şs] yap|şifre|token)",
+    re.IGNORECASE,
 )
+NOTHING_PENDING = re.compile(r"(gerekmiyor|gerek yok|bekleyen (bir )?(şey|iş) yok|senden bir şey yok)", re.IGNORECASE)
+WRITE_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
 LABELS = (("Yaptım:", "done"), ("Kanıt:", "proof"), ("Sırada:", "next"))
 
 
@@ -69,25 +74,33 @@ def last_assistant_text(entries: list[dict]) -> str:
     return ""
 
 
-def turn_used_tools(entries: list[dict]) -> bool:
-    """True when the latest user prompt was followed by a tool use or result."""
-    used = False
+def turn_activity(entries: list[dict]) -> dict:
+    """Files written and commands run since the latest typed user prompt."""
+    files: list[str] = []
+    commands = 0
+    tools = 0
     for entry in reversed(entries):
         message = entry.get("message") if isinstance(entry.get("message"), dict) else entry
         content = message.get("content")
         role = message.get("role")
         if role == "user":
-            if isinstance(content, list) and any(
+            is_result = isinstance(content, list) and any(
                 isinstance(part, dict) and part.get("type") == "tool_result" for part in content
-            ):
-                used = True
-                continue
-            if text_of(content).strip():
-                return used
+            )
+            if not is_result and text_of(content).strip():
+                break
         elif role == "assistant" and isinstance(content, list):
-            if any(isinstance(part, dict) and part.get("type") == "tool_use" for part in content):
-                used = True
-    return used
+            for part in content:
+                if not (isinstance(part, dict) and part.get("type") == "tool_use"):
+                    continue
+                tools += 1
+                data = part.get("input") if isinstance(part.get("input"), dict) else {}
+                if isinstance(data.get("command"), str):
+                    commands += 1
+                path = data.get("file_path") or data.get("notebook_path") or data.get("path")
+                if part.get("name") in WRITE_TOOLS and isinstance(path, str) and path not in files:
+                    files.insert(0, path)
+    return {"files": files, "commands": commands, "tools": tools}
 
 
 def parse_block(text: str) -> dict[str, str] | None:
@@ -100,6 +113,63 @@ def parse_block(text: str) -> dict[str, str] | None:
     if not all(found.get(key) for key in ("done", "proof", "next")):
         return None
     return found
+
+
+def plain(line: str) -> str:
+    line = re.sub(r"^\s*(#+|[-*>]|\d+[.)])\s+", "", line)
+    line = re.sub(r"\*\*|__|`", "", line)
+    return re.sub(r"\s+", " ", line).strip()
+
+
+def sentences(text: str) -> list[str]:
+    """Sentences of a reply, markdown stripped, code fences skipped."""
+    out: list[str] = []
+    fenced = False
+    for raw in text.splitlines():
+        if re.match(r"^\s*```", raw):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        line = plain(raw)
+        if not line:
+            continue
+        out.extend(part.strip() for part in re.split(r"(?<=[.!?…])\s+", line) if part.strip())
+    return out
+
+
+def clip(text: str) -> str:
+    return text if len(text) <= ENTRY_CLIP else text[: ENTRY_CLIP - 1] + "…"
+
+
+def describe_activity(activity: dict) -> str:
+    parts = []
+    files = activity.get("files") or []
+    if files:
+        shown = files[-FILE_KEEP:]
+        more = len(files) - len(shown)
+        parts.append("dosya: " + ", ".join(shown) + (f" (+{more})" if more > 0 else ""))
+    if activity.get("commands"):
+        parts.append(f"komut: {activity['commands']}")
+    if not parts:
+        parts.append(f"araç çağrısı: {activity['tools']}" if activity.get("tools") else "araç kaydı yok")
+    return clip("; ".join(parts))
+
+
+def derive_record(text: str, activity: dict) -> dict[str, str] | None:
+    """Labeled lines win; otherwise derive the record from the reply and the run."""
+    labeled = parse_block(text)
+    if labeled:
+        return labeled
+    items = sentences(text)
+    if not items:
+        return None
+    last = items[-1] if len(items) > 1 else ""
+    return {
+        "done": clip(items[0]),
+        "proof": describe_activity(activity),
+        "next": clip(last) if last and ASKS_USER.search(last) and not NOTHING_PENDING.search(last) else "yok",
+    }
 
 
 def clamp_bytes(line: str, limit: int) -> str:
@@ -219,16 +289,16 @@ def main() -> int:
     text = last_assistant_text(entries)
     if not text:
         return 0
-    block = parse_block(text)
-    if block:
-        try:
-            write_entry(Path(os.environ.get("KASA_ROOT", Path.home() / "Kasa")), block, datetime.now())
-        except OSError:
-            pass
+    activity = turn_activity(entries)
+    if not parse_block(text) and not activity["tools"]:
         return 0
-    if payload.get("stop_hook_active") or not turn_used_tools(entries):
+    record = derive_record(text, activity)
+    if not record:
         return 0
-    print(json.dumps({"decision": "block", "reason": NUDGE}))
+    try:
+        write_entry(Path(os.environ.get("KASA_ROOT", Path.home() / "Kasa")), record, datetime.now())
+    except OSError:
+        pass
     return 0
 
 

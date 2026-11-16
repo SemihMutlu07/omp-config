@@ -4,20 +4,19 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 /**
- * Durable turn close, with a gate on who owns the next step.
+ * Silent turn record for the Kasa handoff.
  *
- * The rule in AGENTS.md makes every work turn end with three labeled lines. This
- * extension turns those lines into a record that survives the session: the newest
- * entry is written into the top of today's handoff file, which Kasa context already
- * injects at the next session start. If a work turn ends without the block, one
- * hidden continuation turn asks the agent to read its own answer and close it.
+ * The user-facing reply has no required format. This extension derives the record
+ * itself and writes it into the top of today's handoff file, which Kasa context
+ * already injects at the next session start. Nothing is shown to the user and no
+ * hidden repair turn is requested.
  *
- * The `Sırada` line decides who acts next. Measured over 60 days, 88% of those lines
- * handed the step back to the user and only 5% needed a human. A tool run whose line
- * names no owner is refused once. The agent must run the step, ask through the `ask`
- * form with a preselected default, or record that the step is finished. A chat run
- * is not gated. The one-repair flag clears on the next user prompt, not on `agent_start`,
- * because a hidden repair turn starts a new agent run.
+ * Record fields, in the old line format so vault scripts keep reading it:
+ * - `Yaptım`: the first sentence of the last assistant reply (the result comes first).
+ * - `Kanıt`: files written and commands run in this run, seen through `tool_call`.
+ * - `Sırada`: the last sentence when it asks the user for something, otherwise `yok`.
+ * A reply that still carries labeled `Yaptım:` / `Kanıt:` / `Sırada:` lines wins, so
+ * older habits keep their exact text. A chat run without tools writes nothing.
  */
 const BEGIN = "<!-- kasa-handoff:auto:begin -->";
 const END = "<!-- kasa-handoff:auto:end -->";
@@ -29,35 +28,14 @@ const BLOCK_BUDGET = 1000;
 const ENTRY_BYTES = 450;
 const NEXT_BYTES = 200;
 const INTENT_BYTES = 360;
-const NUDGE =
-	"Kapanış bloğu eksik. Cevabını bir kez oku; en sona tam olarak şu üç satırı ekle: " +
-	"`Yaptım: …`, `Kanıt: …`, `Sırada: …`. Doğrulamadığın işe bitmiş deme, yeni iş açma.";
-const GATE =
-	"Sırada satırı sıradaki işi kullanıcıya bırakıyor. Cevabı bir kez düzelt: " +
-	"(1) kendi koşabileceğin adımı şimdi koş; (2) gerçek bir karar gerekiyorsa `ask` aracıyla form aç ve varsayılanı işaretle; " +
-	"(3) Sırada satırını şu biçimlerden birine getir: `yok`, `varsayılan: …`, `Sen: …` (yalnız cihaz veya kimlik işi). " +
-	"Yeni iş açma, doğrulamadığın işe bitmiş deme.";
-
-// A next step is allowed only when it names an owner: finished, the human's device or
-// identity, a decision with a default, or the agent itself. Everything else is a hand-back.
-const DONE_NEXT = /^(yok|bitti|tamam|tamamland[ıi])[.!]?$/i;
-const HUMAN_ONLY =
-	/(telefon|tablet|tailscale|şifre|sifre|parola|token|oauth|reauth|2fa|iki faktör|kumanda|fiziksel|giri[şs] yap|oturum aç|kart bilg|hesap onay)/i;
-const HAS_DEFAULT = /varsay[ıi]lan\s*[:\-]/i;
-const AGENT_OWNS = /^(ben|ajan|sonraki turda|bu turda)\b/i;
+const FILE_KEEP = 4;
+// A closing sentence that asks the user for something. Anything else means nothing is pending.
+const ASKS_USER = /(\?\s*$|\bsen(den|in|i)?\b|\bsana\b|semih|onay|karar|istersen|cihaz|telefon|iphone|giri[şs] yap|şifre|token)/i;
+const NOTHING_PENDING = /(gerekmiyor|gerek yok|bekleyen (bir )?(şey|iş) yok|senden bir şey yok)/i;
+const WRITE_TOOL = /(edit|write|patch|replace|create|move|rename|delete)/i;
 
 export type ClosingBlock = { done: string; proof: string; next: string };
-export type NextOwner = "none" | "human" | "default" | "agent" | "open";
-
-/** Who owns the step named in `Sırada`. `open` means nobody: the turn hands work back. */
-export function classifyNext(next: string): { ok: boolean; owner: NextOwner } {
-	const line = next.replace(/\s+/g, " ").trim();
-	if (!line || DONE_NEXT.test(line)) return { ok: true, owner: "none" };
-	if (HUMAN_ONLY.test(line) && !/\?\s*$/.test(line)) return { ok: true, owner: "human" };
-	if (HAS_DEFAULT.test(line)) return { ok: true, owner: "default" };
-	if (AGENT_OWNS.test(line)) return { ok: true, owner: "agent" };
-	return { ok: false, owner: "open" };
-}
+export type RunActivity = { files: string[]; commands: number; tools: number };
 
 function textOf(content: unknown): string {
 	if (typeof content === "string") return content;
@@ -99,6 +77,68 @@ export function parseClosingBlock(text: string): ClosingBlock | null {
 	}
 	if (!found.done || !found.proof || !found.next) return null;
 	return { done: found.done, proof: found.proof, next: found.next };
+}
+
+function plain(line: string): string {
+	return line
+		.replace(/^\s*(#+|[-*>]|\d+[.)])\s+/, "")
+		.replace(/\*\*|__|`/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+/** Sentences of a reply, markdown stripped, in order. Code fences are skipped. */
+function sentences(text: string): string[] {
+	const out: string[] = [];
+	let fenced = false;
+	for (const raw of text.split(/\r?\n/)) {
+		if (/^\s*```/.test(raw)) {
+			fenced = !fenced;
+			continue;
+		}
+		if (fenced) continue;
+		const line = plain(raw);
+		if (!line) continue;
+		for (const part of line.split(/(?<=[.!?…])\s+/)) {
+			const clean = part.trim();
+			if (clean) out.push(clean);
+		}
+	}
+	return out;
+}
+
+function clip(text: string): string {
+	return text.length > ENTRY_CLIP ? `${text.slice(0, ENTRY_CLIP - 1)}…` : text;
+}
+
+/** Plain-language proof from what the run did. Empty activity reads as `araç kaydı yok`. */
+export function describeActivity(activity: RunActivity): string {
+	const parts: string[] = [];
+	if (activity.files.length > 0) {
+		const shown = activity.files.slice(-FILE_KEEP);
+		const more = activity.files.length - shown.length;
+		parts.push(`dosya: ${shown.join(", ")}${more > 0 ? ` (+${more})` : ""}`);
+	}
+	if (activity.commands > 0) parts.push(`komut: ${activity.commands}`);
+	if (parts.length === 0) parts.push(activity.tools > 0 ? `araç çağrısı: ${activity.tools}` : "araç kaydı yok");
+	return clip(parts.join("; "));
+}
+
+/**
+ * The record for a turn. Labeled lines win when present; otherwise the record is derived
+ * from the reply and the run's activity. Returns null when the reply has no text.
+ */
+export function deriveRecord(text: string, activity: RunActivity): ClosingBlock | null {
+	const labeled = parseClosingBlock(text);
+	if (labeled) return labeled;
+	const list = sentences(text);
+	if (list.length === 0) return null;
+	const last = list.length > 1 ? list[list.length - 1] : "";
+	return {
+		done: clip(list[0]),
+		proof: describeActivity(activity),
+		next: last && ASKS_USER.test(last) && !NOTHING_PENDING.test(last) ? clip(last) : "yok",
+	};
 }
 
 function clock(now: Date): string {
@@ -238,15 +278,15 @@ export function writeEntry(root: string, block: ClosingBlock, now: Date, agent: 
 }
 
 export default function (pi: ExtensionAPI) {
-	let runHadTools = false;
+	let activity: RunActivity = { files: [], commands: 0, tools: 0 };
 	let intentSaved = false;
-	// One repair per user prompt. A hidden repair emits agent_start, so that event must not clear this.
-	let repaired = false;
+	const resetRun = () => {
+		activity = { files: [], commands: 0, tools: 0 };
+	};
 
 	pi.on("session_start", () => {
 		intentSaved = false;
-		repaired = false;
-		runHadTools = false;
+		resetRun();
 	});
 
 	// The first typed prompt of a session is the user's intent. It is saved once, so the
@@ -256,9 +296,8 @@ export default function (pi: ExtensionAPI) {
 		if (event.source !== "interactive" && event.source !== "rpc") return;
 		const text = typeof event.text === "string" ? event.text.trim() : "";
 		if (!text || text.startsWith("/") || text.startsWith("!")) return;
-		// A typed prompt starts a new run. The hidden repair turn is not an input event.
-		repaired = false;
-		runHadTools = false;
+		// A typed prompt starts a new run.
+		resetRun();
 		if (intentSaved) return;
 		intentSaved = true;
 		try {
@@ -269,29 +308,38 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("turn_end", (event, ctx) => {
-		if (ctx.agent.kind !== "main") return;
-		if (event.toolResults.length > 0) runHadTools = true;
+	// Observes only. Files come from a write-like tool's `path`; commands from `command`.
+	pi.on("tool_call", (event, ctx) => {
+		if (ctx?.agent?.kind && ctx.agent.kind !== "main") return;
+		const call = (event ?? {}) as { toolName?: unknown; input?: Record<string, unknown> };
+		const name = typeof call.toolName === "string" ? call.toolName : "";
+		const input = call.input && typeof call.input === "object" ? call.input : {};
+		activity.tools += 1;
+		if (typeof input.command === "string") activity.commands += 1;
+		const path = typeof input.path === "string" ? input.path : typeof input.file_path === "string" ? input.file_path : "";
+		if (path && WRITE_TOOL.test(name) && !activity.files.includes(path)) activity.files.push(path);
 	});
 
+	pi.on("turn_end", (event, ctx) => {
+		if (ctx?.agent?.kind && ctx.agent.kind !== "main") return;
+		const results = Array.isArray(event?.toolResults) ? event.toolResults.length : 0;
+		// tool_call may be absent in a host version; keep the run marked as a work run anyway.
+		if (results > activity.tools) activity.tools = results;
+	});
+
+	// Never blocks, never continues: the reply stays as the agent wrote it.
 	pi.on("session_stop", (event, ctx) => {
 		if (ctx.agent.kind !== "main" || !event.last_assistant_message) return;
-		const block = parseClosingBlock(assistantText(event.last_assistant_message));
-		if (!block) {
-			// The last turn is often text. Keep the tool flag from earlier turns in the run.
-			if (event.stop_hook_active || repaired || !runHadTools) return;
-			repaired = true;
-			return { continue: true, additionalContext: NUDGE };
-		}
+		const text = assistantText(event.last_assistant_message);
+		const labeled = parseClosingBlock(text);
+		if (!labeled && activity.tools === 0) return;
+		const record = deriveRecord(text, activity);
+		if (!record) return;
 		try {
 			const root = process.env.KASA_ROOT ?? join(homedir(), "Kasa");
-			writeEntry(root, block, new Date(), "omp");
+			writeEntry(root, record, new Date(), "omp");
 		} catch (error) {
 			pi.logger?.warn?.(`kasa-handoff: ${String(error)}`);
 		}
-		if (event.stop_hook_active || repaired || !runHadTools) return;
-		if (classifyNext(block.next).ok) return;
-		repaired = true;
-		return { decision: "block" as const, reason: GATE };
 	});
 }

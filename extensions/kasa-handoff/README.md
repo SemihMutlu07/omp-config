@@ -1,49 +1,47 @@
 # kasa-handoff
 
-Tur kapanışını kalıcı hale getiren OMP eklentisi. `AGENTS.md` içindeki "Turn close"
-kuralı her iş turunun üç satırla bitmesini ister:
+Tur kaydını sessizce Kasa'ya yazan OMP eklentisi. Kullanıcıya giden yanıtın zorunlu
+bir biçimi yoktur. `AGENTS.md` içindeki "Tur kapanışı" kuralı yalnız şunu ister: ilk
+cümle sonuçtur, etiket yoktur. Eklenti kaydı kendisi türetir ve modelden hiçbir satır istemez.
 
-```
-Yaptım: <ne değişti>
-Kanıt: <komut, dosya veya çıktı>
-Sırada: <sonraki adım; iş bittiyse yok>
-```
-
-Bu eklenti o satırları oturum dışına taşır. Kasa bağlamı oturum başında
-`handoff/YYYY-MM-DD.md` dosyasının ilk 1500 baytını zaten enjekte eder; bu yüzden
-kayıt dosyanın **başına**, frontmatter'dan hemen sonra işaretli bir blok olarak yazılır.
+Kasa bağlamı oturum başında `handoff/YYYY-MM-DD.md` dosyasının ilk 1500 baytını
+enjekte eder. Bu yüzden kayıt dosyanın **başına**, frontmatter'dan hemen sonra
+işaretli bir blok olarak yazılır.
 
 ## Davranış
 
-- `turn_end`: araç kullanımını koşu boyunca tutar. Son tur metinse bayrak silinmez.
+- `tool_call` (yalnız ana ajan): yalnız gözler. Yazma türü araçların (`edit`, `write`,
+  `patch` vb.) `path` değerini ve `command` taşıyan çağrı sayısını koşu boyunca tutar.
+- `turn_end`: araç sonucu sayısını tutar. `tool_call` gelmezse koşu yine iş koşusu sayılır.
 - `session_stop`, ana ajan:
-  - Kapanış bloğu tamamsa `$KASA_ROOT/handoff/YYYY-MM-DD.md` içindeki
-    `<!-- kasa-handoff:auto:begin -->` bloğunun başına son kaydı ekler. Blok yoksa
-    frontmatter'dan sonra ekler. Dosya `KASA_ROOT` altında yoksa hiçbir şey yazmaz.
-  - Blok eksikse ve koşu araç kullandıysa **tek** gizli devam turu ister. Son turun
-    araçsız olması bu isteği düşürmez. `stop_hook_active` ikinci turu engeller.
-  - **Sırada kapısı**: yalnız araç kullanan koşuda çalışır. `Sırada` satırı sahibini
-    söylemek zorundadır. Kabul: `yok`, `varsayılan: …`, cihaz/kimlik işi, veya
-    `Sonraki turda …`. Bunların hiçbiri yoksa tur `decision: "block"` ile bir kez
-    geri gider. Sohbet turu bloklanmaz.
-  - Onarım sayacı `agent_start` ile silinmez. Yeni kullanıcı girişi siler.
-  - Alt ajanlar dokunulmaz.
-- Kayıt biçimi: `- HH:MM [omp] Yaptım: … | Kanıt: … | Sırada: …`, her alan 240 karakterle sınırlı.
-  Satır en çok 450 bayttır. Satır sığmazsa önce `Yaptım` ve `Kanıt` kısalır. `Sırada` en çok 200 bayt korunur.
+  - Koşu araç kullandıysa kaydı türetir ve `$KASA_ROOT/handoff/YYYY-MM-DD.md` içindeki
+    `<!-- kasa-handoff:auto:begin -->` bloğunun başına ekler. Blok yoksa frontmatter'dan
+    sonra ekler. Dosya `KASA_ROOT` altında yoksa hiçbir şey yazmaz.
+  - Türetme: `Yaptım` son yanıtın ilk cümlesidir (markdown ve kod blokları atılır).
+    `Kanıt` koşuda yazılan dosyalar (en çok son 4) ve komut sayısıdır. `Sırada` son
+    cümledir, ama yalnız kullanıcıdan bir şey istiyorsa (soru, onay, karar, cihaz veya
+    kimlik işi). Aksi halde `yok` yazılır.
+  - Yanıtta hâlâ etiketli `Yaptım:` / `Kanıt:` / `Sırada:` satırları varsa onlar aynen kullanılır.
+  - Hiçbir zaman `decision: "block"` veya gizli devam turu döndürmez.
+  - Araçsız sohbet koşusu kayıt yazmaz. Alt ajanlar dokunulmaz.
+- Yeni kullanıcı girişi koşu sayaçlarını sıfırlar.
+- Kayıt biçimi değişmedi: `- HH:MM [omp] Yaptım: … | Kanıt: … | Sırada: …`, her alan 240
+  karakterle sınırlı. Satır en çok 450 bayttır. Satır sığmazsa önce `Yaptım` ve `Kanıt`
+  kısalır. `Sırada` en çok 200 bayt korunur. Kasa betikleri bu biçimi okumaya devam eder.
 - Blok **birikir**: en yeni satır üstte, toplam 1000 bayta kadar. Sığmayan eski kapanış
   satırları düşer. En yeni satır hiç düşmez.
 - `input` (yalnız ana ajan, oturum başına bir kez): kullanıcının ilk gerçek isteğini
   (`/` ve `!` ile başlamayan) `- HH:MM [omp] Niyet: "…"` satırı olarak yazar, 160 karakterle sınırlı.
-  En yeni 2 niyet satırı kapanış satırlarından sonra düşer. Böylece sonraki oturum yalnız son
-  turun nasıl bittiğini değil, ne istendiğini de görür.
+  En yeni 2 niyet satırı kapanış satırlarından sonra düşer.
 - Yazma atomiktir (aynı dizinde geçici dosya + `rename`). Aynı kayıt ikinci kez
   geldiğinde dosya değişmez.
 
 ## Claude Code
 
 `scripts/claude-kasa-handoff.py` aynı sözleşmeyi Claude Code Stop kancası olarak uygular:
-son asistan mesajını transkriptten okur, bloğu yazar; blok yoksa ve tur araç
-kullandıysa `{"decision":"block","reason":…}` ile tek devam turu ister.
+transkriptten son yanıtı ve son kullanıcı isteğinden bu yana `Edit`, `Write`, `MultiEdit`,
+`NotebookEdit` ve `command` taşıyan araç çağrılarını okur, kaydı türetip yazar. Hiçbir
+zaman `decision: "block"` basmaz.
 
 ## Sınırlar
 
@@ -56,6 +54,7 @@ kullandıysa `{"decision":"block","reason":…}` ile tek devam turu ister.
 ```bash
 bun test ./extensions/kasa-handoff/test-kasa-handoff.ts
 python3 tests/test_agents_neutrality.py
+python3 tests/test_claude_kasa_handoff.py
 ```
 
 ## Concurrent writers

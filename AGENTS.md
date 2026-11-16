@@ -18,15 +18,13 @@
 - Distinguish human decisions and original notes from agent proposals or classifications.
 - On handoff, record the verified result, evidence location, blocker, and next action.
 
-## Turn close
+## Tur kapanışı
 
-- A turn that changed something ends with exactly these three lines, labels at line start and literal in any language:
-  `Yaptım: <what changed>`
-  `Kanıt: <command run, file, or output>`
-  `Sırada: <next concrete step; "yok" when the work is finished>`
-- No proof available: write `Kanıt: doğrulanmadı` and do not call the work done.
-- Do not copy these lines into the handoff file yourself; the closing writer records them automatically.
-- Do not ask "devam edeyim mi?" for a reversible step. Do it, prove it, close.
+- İlk cümle sonuçtur. Yaptım, Kanıt, Sırada etiketleri yok.
+- Bitmeden önce komutu kendin çalıştır. Her turda komut ve çıktı dökme.
+- Kanıtı (kısa çıktı veya yol) yalnız şunda göster: doğrulanamadı, sonuç beklenmedik veya başarısız, ya da Semih istedi.
+- Semih'ten bir şey gerekiyorsa en sonda doğal dille söyle. "Sen:" ile iş devretme. Yapabileceğin adımı sen yap. Yalnız cihaz, kimlik veya gerçek bir karar bırak.
+- Devir kaydını eklenti sessizce yazar. Aynı üç satırı kullanıcıya tekrarlama.
 
 ## Durable memory
 
@@ -42,7 +40,7 @@
 - Make the smallest complete, reversible change using existing conventions. Avoid speculative dependencies, abstractions, and infrastructure.
 - Put deterministic decisions in tested commands and policy files, not in prompts or agent memory. If a command answers the question, use it; do not re-interpret the operation.
 - Run checks appropriate to the change. Add or update tests when they meaningfully verify behavior; avoid tests that merely mirror implementation.
-- Verify the layer involved in the request. Back claims with command output or file paths. When no check ran, state "unverified" once and name the missing command.
+- Verify the layer involved in the request. Back claims with a check you ran; show its output or file path only in the cases listed under "Tur kapanışı". When no check ran, state "unverified" once and name the missing command.
 - Report what changed, why, the actual verification, and remaining uncertainty. Point to the few files or code sections that help inspection.
 
 ## Authority and boundaries
@@ -66,7 +64,7 @@
 
 ## Doğrulama ve tekrar etmeme
 
-1. Bitti demeden önce komutu çalıştır; komutu ve çıktısını göster. Dosyayı okuyarak incelemek kanıt değildir.
+1. Bitti demeden önce komutu çalıştır. Komutu ve çıktısını yalnız "Tur kapanışı" bölümündeki durumlarda göster. Dosyayı okuyarak incelemek kanıt değildir.
 2. Aynı düzeltmeyi ikinci kez yapıyorsan bunu kalıcı kontrole çevir: skill, şema veya betik.
 3. Semih bir isteği ikinci kez söylerse önce `$KASA_ROOT` içindeki özgün kaydı bul. "Bunu şu tarihte istedin, durumu şu" de.
 4. Geçmiş tercihi sormadan önce ilgili özgün notlara ve son devir notuna bak. İş görev takibi içeriyorsa mevcut görev kartına da bak.

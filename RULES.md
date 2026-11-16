@@ -11,7 +11,7 @@ Each bullet is copied word for word from `AGENTS.md`, because subagents do not l
 ## Work and evidence
 - Make the smallest complete, reversible change using existing conventions. Avoid speculative dependencies, abstractions, and infrastructure.
 - Run checks appropriate to the change. Add or update tests when they meaningfully verify behavior; avoid tests that merely mirror implementation.
-- Back claims with command output or file paths. When no check ran, state "unverified" once and name the missing command.
+- Back claims with a check you ran; show its output or file path only in the cases listed under "Tur kapanışı". When no check ran, state "unverified" once and name the missing command.
 - Never report a skipped check or self-review as independent PASS.
 
 ## Surface
