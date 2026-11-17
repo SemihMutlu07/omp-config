@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
@@ -337,6 +337,11 @@ export default function (pi: ExtensionAPI) {
 		if (!record) return;
 		try {
 			const root = process.env.KASA_ROOT ?? join(homedir(), "Kasa");
+			// Scratch runs (tests, probes in the temp folder) stay out of the real handoff that every fresh
+			// session reads. A vault that is itself in the temp folder (a test vault) still records them.
+			const tmp = tmpdir();
+			const scratch = (path: string) => path === tmp || path.startsWith(`${tmp}/`);
+			if (scratch(ctx.cwd ?? "") && !scratch(root)) return;
 			writeEntry(root, record, new Date(), "omp");
 		} catch (error) {
 			pi.logger?.warn?.(`kasa-handoff: ${String(error)}`);
