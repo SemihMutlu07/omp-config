@@ -62,8 +62,24 @@ export default function (pi: ExtensionAPI) {
 			}).join("\n");
 		// The block is ephemeral and rebuilt per call. Main sessions receive the latest
 		// handoff and open sessions as reference data within the helper's 9 000 B total.
+		const started = Date.now();
 		const ref = await retrieve(prompt, ctx.cwd, ctx.agent.kind === "main");
 		last = ref;
+		// Stage 1 for the agent-ledger extension: what was retrieved and built, with a probe line
+		// it can look for in the provider payload (stage 2). Only metadata and one excerpt line leave here.
+		const lines = (ref.content ?? "").split("\n").map((line) => line.trim()).filter((line) => line.length >= 24);
+		pi.events?.emit("kasa-context:built", {
+			session: ctx.sessionManager?.getSessionId(),
+			agent: ctx.agent.kind === "sub" ? ctx.agent.name : "main",
+			status: ref.status,
+			paths: ref.paths,
+			bytes: ref.bytes,
+			refreshed_at: ref.refreshed_at,
+			error: ref.error,
+			ms: Date.now() - started,
+			probe: lines.at(-1)?.slice(0, 120),
+			sha: new Bun.CryptoHasher("sha1").update(ref.content ?? "").digest("hex").slice(0, 12),
+		});
 		if (ctx.agent.kind === "main" && ctx.ui) {
 			const sizeKb = (ref.bytes / 1024).toFixed(1);
 			ctx.ui.setStatus("kasa-context", ref.status === "ready"
