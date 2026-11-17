@@ -44,6 +44,13 @@ modelRoles:
   advisor: deepseek/deepseek-v4-pro:high
   web: web/exa
   default: deepseek/deepseek-v4-flash:high
+modelPresets:
+  fast:
+    modelRoles:
+      default: xai-oauth/grok-4.7
+  strong:
+    modelRoles:
+      default: anthropic/claude-opus-5-5:high
 cycleOrder:
   - smol
   - default
