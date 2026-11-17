@@ -170,14 +170,17 @@ session:
   warnCost: 10
 compaction:
   thresholdTokens: 150000
+  keepRecentTokens: 40000
   modelThresholds:
     xai-oauth/*: f150000
-    xai-oauth/grok-4.7: f150000
-    anthropic/*: f150000
-    anthropic/claude-opus-5-5: f120000
-    anthropic/claude-sonnet-5-5: f150000
+    xai-oauth/grok-4.7: f190000
+    anthropic/*: f300000
+    anthropic/claude-opus-5-5: f300000
+    anthropic/claude-sonnet-5-5: f300000
     anthropic/claude-haiku-5-5: f90000
     openai-codex/*: f150000
+    openai-codex/gpt-6.1-*: f300000
+    deepseek/*: f300000
 update:
   auto: true
 claudeResets:
