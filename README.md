@@ -27,6 +27,25 @@ Düşünme metni, alt ajan görünümleri ve transcript replay mevcut görünüm
 Yerleşik görünüme dönmek için `extensionRenderers.transcriptPresenters` değerini
 `false` yapın.
 
+### Kanıt defteri
+
+`extensions/agent-ledger.ts` yerel kayıt tutar. Dizin
+`$XDG_STATE_HOME/omp-cockpit/ledger` (yoksa `~/.local/state/omp-cockpit/ledger`).
+Dizin kipi `0700`, dosya kipi `0600`.
+
+`VERIFIED` bütün kabulün geçtiği anlamına gelmez. Yalnız şunu söyler:
+son düzenlemeden ve sonraki kabuk veya eval yan etkisinden sonra, aynı
+komut ve çalışma dizininde tanınan bir kontrol yapılandırılmış çıkış 0
+ile bitti ve çözülmemiş fail veya unknown kalmadı.
+
+Geçen komut kanıtı bütün kabul değildir. `echo pytest`, tırnak içindeki
+komut adı, `|| true`, boru, arka plan başlatma bildirimi ve stdout
+içindeki çıkış yazısı kanıt değildir. Kanıt yoksa sonuç doğrulanmamış
+kalır. İstek amacı görünmüyorsa kayıt `unknown` olur; tahmin edilen
+yardımcı istek gerçek isteği gizlemez. Gizli değerler JSON yazılmadan
+önce silinir.
+
+
 ### Oturum maliyet uyarısı
 
 `config.yml` içindeki `session.warnCost: 10`, oturum ağacının API-eşdeğeri
@@ -254,6 +273,17 @@ python3 scripts/kasa-yesterday.py --root ~/Kasa --date 2026-11-05
 (first 40 normalized characters) repeated at least three times, plus nudge
 counts. Keys are text excerpts, not anonymized data; keep reports local.
 It does not prove a reduction in repeated requests without comparable weeks.
+
+```bash
+python3 scripts/kasa-repeats.py --root ~/Kasa --since 2026-10-18 --intents --json
+```
+
+`--intents` is opt-in and does not change the default report. It strips known
+harness wrappers, including system-notice and skill preambles, and keeps the
+user text around them. It groups only explicit Turkish and English operation
+words. It prints session file refs, counts, and a candidate suggestion. It
+does not write a skill or treat the first 40 characters as one intent.
+Delegated turns are omitted only when a provenance header says so.
 
 `kasa-yesterday.py` prints at most 12 Turkish lines: dated commit counts,
 up to five non-session commit subjects, latest handoff age, failed user units,

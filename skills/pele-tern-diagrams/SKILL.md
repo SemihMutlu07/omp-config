@@ -1,6 +1,6 @@
 ---
 name: pele-tern-diagrams
-description: Generate and preview Mermaid diagrams in the default browser using local Pele rendering.
+description: Generate and preview Mermaid diagrams in the default browser using local Pele rendering. Use when a Mermaid diagram must be rendered and previewed in the browser.
 ---
 
 # Pele Diagram Workflow

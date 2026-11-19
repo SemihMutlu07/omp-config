@@ -78,6 +78,17 @@
 - Each harness loads this file through its own documented mechanism. Project contracts apply only within their project directory.
 - `tests/test_agents_neutrality.py` guards this rule. Run it after editing this file or a harness adapter.
 
+## Writing style for reports and handoffs
+
+- Write for a smart colleague who has not seen this work. Assume no shared context.
+- Lead with the result in 1–2 sentences. Then what I need to decide or do. Details last.
+- Full sentences, plain words. No fragments, no status-code lists.
+- Do not use internal labels (G1, G5, step names) unless you define them in the same sentence.
+- Mention a file name, ID or command only when I must act on it. Otherwise describe what it is.
+- Say each fact once. Never repeat it in another section.
+- If something failed on purpose or is expected, say that in the same sentence as the failure.
+- Before sending, reread as if you were the reader. Cut anything that doesn't change what they do next.
+
 <!-- gauntlet-loop:begin -->
 ## Default verification loop
 

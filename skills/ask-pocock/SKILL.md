@@ -1,6 +1,6 @@
 ---
 name: ask-pocock
-description: Read this at the start of a task that needs a workflow.
+description: Read this at the start of a task that needs a workflow. Use when a task starts and needs a structured workflow.
 ---
 
 # Choose a loaded workflow
