@@ -180,7 +180,7 @@ Yeni cihazda model sağlayıcılarını bağlayın:
 omp login
 ```
 * **Google Antigravity:** Gemini 3.8 Flash. OMP 18.18.5 ve sonrası bu sağlayıcıyı durdurur; giriş kaydı durur ama model listelenmez
-* **OpenAI Codex:** GPT-6 Astra, GPT-6 Luna, GPT-6.1 Sol
+* **OpenAI Codex:** GPT-6 Astra, GPT-6 Luna, GPT-6.1 Sol, GPT-6.2 Sol
 * **xAI SuperGrok:** Grok 4.7 ve Grok 4.6 through `xai-oauth`.
 
 
@@ -216,7 +216,7 @@ Before changing a role, run the same edit tasks on the candidate model and recor
 
 Delegation permits one concurrent child and one nesting level.
 Each child receives a soft budget of 25 requests, not a token or subscription limit.
-The enabled model list contains Grok 4.7 and Grok 4.6, Claude Sonnet 5.5, Opus 5.5 and Fable 5.2, GPT-6.1 Sol, GPT-6 Astra and GPT-6 Luna, and DeepSeek Flash, v4 Flash and Pro. Claude Haiku 5.5 is not enabled.
+The enabled model list contains Grok 4.7 and Grok 4.6, Claude Sonnet 5.5, Opus 5.5 and Fable 5.2, GPT-6.1 Sol and GPT-6.2 Sol, GPT-6 Astra and GPT-6 Luna, and DeepSeek Flash, v4 Flash and Pro. Claude Haiku 5.5 is not enabled.
 GLM 5.3 Flash and the `opencode-free` provider remain removed. DeepSeek is enabled. Grok 4.6 and Grok 4.7 fill the fallback chains.
 Do not restore `extensions/opencode-free.ts` or add those model ids back to `enabledModels`.
 OMP does not load OpenCode project or user commands.

@@ -79,6 +79,7 @@ defaultThinkingLevel: high
 enabledModels:
   - xai-oauth/grok-4.7
   - openai-codex/gpt-6.1-sol
+  - openai-codex/gpt-6.2-sol
   - openai-codex/gpt-6-astra
   - openai-codex/gpt-6-luna
   - anthropic/claude-sonnet-5-5
@@ -147,6 +148,7 @@ memories:
   enabled: false
 browser:
   headless: false
+  relay: true
 hideThinkingBlock: true
 codexResets:
   autoRedeem5h: "no"
@@ -180,6 +182,7 @@ compaction:
     anthropic/claude-haiku-5-5: f90000
     openai-codex/*: f150000
     openai-codex/gpt-6.1-*: f300000
+    openai-codex/gpt-6.2-*: f300000
     deepseek/*: f300000
 update:
   auto: true
