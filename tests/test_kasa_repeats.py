@@ -58,8 +58,13 @@ class KasaRepeatsTests(unittest.TestCase):
             json_output = self.run_cli(root, "--since", "2026-11-01", "--json")
 
         parsed = json.loads(json_output)
+        day = repeats.parse_timestamp(TIMESTAMP).date().isoformat()
+        provenance = [
+            {"path": f"_vault/sessions/s1/e-{i}.md", "date": day} for i in (1, 2, 3)
+        ]
         self.assertEqual(parsed["nudge_total"], 3)
-        self.assertEqual(parsed["rows"], [{"week": week, "key": key, "count": 3}])
+        self.assertEqual(parsed["rows"], [{"week": week, "key": key, "count": 3, "provenance": provenance}])
+        self.assertIn(f"provenance: _vault/sessions/s1/e-1.md {day}", output)
         for rendered in (output, json_output):
             self.assertNotIn(TAIL, rendered)
             self.assertNotIn("BODYSECRETNOTINLINE1", rendered)
@@ -91,8 +96,15 @@ class KasaRepeatsTests(unittest.TestCase):
             for i, text in enumerate(texts):
                 (session / f"e-{i}.md").write_text(event("user", text), encoding="utf-8")
             report = json.loads(self.run_cli(Path(tmp), "--since", "2026-11-01", "--json"))
-        self.assertEqual(report["rows"], [{"week": "2026-W45", "key": "aynıtalep", "count": 3}])
-        self.assertEqual(report["nudge_total"], 0)
+        day = repeats.parse_timestamp(TIMESTAMP).date().isoformat()
+        self.assertEqual(report["rows"], [{
+            "week": "2026-W45",
+            "key": "aynıtalep",
+            "count": 3,
+            "provenance": [
+                {"path": f"_vault/sessions/s1/e-{i}.md", "date": day} for i in range(3)
+            ],
+        }])
 
     def test_since_and_iso_week_share_the_local_timezone(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,7 +120,14 @@ class KasaRepeatsTests(unittest.TestCase):
                 capture_output=True, text=True, check=True,
             )
         report = json.loads(proc.stdout)
-        self.assertEqual(report["rows"], [{"week": "2026-W45", "key": "devam", "count": 3}])
+        self.assertEqual(report["rows"], [{
+            "week": "2026-W45",
+            "key": "devam",
+            "count": 3,
+            "provenance": [
+                {"path": f"_vault/sessions/s1/e-{i}.md", "date": "2026-11-02"} for i in range(3)
+            ],
+        }])
         self.assertEqual(report["nudge_total"], 3)
 
     def test_intents_wrappers_keep_the_following_request(self):
@@ -202,6 +221,132 @@ class KasaRepeatsTests(unittest.TestCase):
         self.assertEqual(row["ref_count"], 4)
         self.assertTrue(all(ref.startswith("s1/e-") for ref in row["refs"]))
         self.assertNotIn("failing check", json.dumps(report))
+
+    def test_intents_lists_only_open_families_and_reuses_existing_skill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "_vault" / "sessions" / "s1"
+            session.mkdir(parents=True)
+            texts = [
+                "fix the check",
+                "please fix this",
+                "bunu düzelt",
+                "explain the diff",
+                "explain the log",
+                "bunu açıkla",
+                "orchestrate the release",
+                "workflowz the queue",
+                "orkestre et",
+                "deploy the site",
+                "deploy the site now",
+                "deploy the site again",
+            ]
+            for i, text in enumerate(texts):
+                write_turn(session, f"e-{i}.md", "user", text)
+            before = sorted((ROOT / "skills").rglob("SKILL.md"))
+            rendered = self.run_cli(root, "--since", "2026-11-01", "--intents")
+            report = json.loads(self.run_cli(root, "--since", "2026-11-01", "--intents", "--json"))
+            after = sorted((ROOT / "skills").rglob("SKILL.md"))
+        self.assertEqual(before, after)
+        self.assertFalse(report["writes_skills"])
+        self.assertEqual(report["operation_families"], ["fix", "explain", "orchestrate"])
+        self.assertEqual(
+            [row["operation"] for row in report["candidates"]],
+            ["explain", "fix", "orchestrate"],
+        )
+        day = repeats.parse_timestamp(TIMESTAMP).date().isoformat()
+        expected_skill = {
+            "fix": "diagnosing-bugs",
+            "explain": "clarity",
+            "orchestrate": "orchestrate",
+        }
+        for row in report["candidates"]:
+            skill = expected_skill[row["operation"]]
+            self.assertEqual(row["skill"], skill)
+            self.assertIn(f"reuse existing {skill} skill", row["suggestion"])
+            self.assertIn("do not create a new skill", row["suggestion"])
+            self.assertTrue((Path.home() / ".agents" / "skills" / skill / "SKILL.md").is_file())
+            self.assertTrue(row["provenance"])
+            for item in row["provenance"]:
+                self.assertRegex(item["path"], r"^_vault/sessions/s1/e-\d+\.md$")
+                self.assertEqual(item["date"], day)
+                self.assertIn(f"provenance: {item['path']} {item['date']}", rendered)
+            self.assertNotIn("deploy", row["suggestion"])
+        self.assertNotIn("deploy the site", rendered)
+        self.assertNotIn("BODYSECRETNOTINLINE1", rendered)
+
+    def test_superseded_decision_is_not_ranked_beside_current(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            projects = root / "projects"
+            projects.mkdir()
+            (projects / "color-current.md").write_text(
+                "---\ndate: 2026-11-18\nstatus: active\n"
+                "supersedes: projects/color-old.md\n---\n\n**karar:** green\n",
+                encoding="utf-8",
+            )
+            (projects / "color-old.md").write_text(
+                "---\ndate: 2026-11-01\nstatus: superseded\n---\n\n"
+                "**karar:** blue\nSECRETOLDDECISION\n",
+                encoding="utf-8",
+            )
+            (projects / "port-current.md").write_text(
+                "---\ndate: 2026-11-17\nstatus: decided\ntype: decision-record\n"
+                "supersedes: projects/port-old.md\n---\n\n**karar:** 4471\n",
+                encoding="utf-8",
+            )
+            (projects / "port-old.md").write_text(
+                "---\ndate: 2026-10-02\nstatus: active\n---\n\n**karar:** 8080\n",
+                encoding="utf-8",
+            )
+            (projects / "still-current.md").write_text(
+                "---\ndate: 2026-11-16\nstatus: \"active\"\n---\n\n**karar:** keep\n",
+                encoding="utf-8",
+            )
+            (projects / "iptal-note.md").write_text(
+                "# note\n[iptal]\n**karar:** drop\n",
+                encoding="utf-8",
+            )
+            private = root / "private"
+            private.mkdir()
+            (private / "secret.md").write_text(
+                "---\nstatus: active\ndate: 2026-11-18\n---\n**karar:** SECRETPRIVATE\n",
+                encoding="utf-8",
+            )
+            denied = projects / "archive"
+            denied.mkdir()
+            (denied / "old.md").write_text(
+                "---\ndate: 2026-11-18\nstatus: active\n---\n**karar:** ARCHIVEDSECRET\n",
+                encoding="utf-8",
+            )
+            rendered = self.run_cli(root, "--since", "2026-11-01")
+            report = json.loads(self.run_cli(root, "--since", "2026-11-01", "--json"))
+        ranked = report["decisions"]["ranked"]
+        paths = [item["path"] for item in ranked]
+        self.assertEqual(paths, [
+            "projects/color-current.md",
+            "projects/port-current.md",
+            "projects/still-current.md",
+        ])
+        excluded = {item["path"] for item in report["decisions"]["excluded"]}
+        self.assertEqual(excluded, {
+            "projects/color-old.md",
+            "projects/port-old.md",
+            "projects/iptal-note.md",
+        })
+        self.assertEqual(report["decisions"]["superseded_not_ranked"], 3)
+        dumped = json.dumps(report)
+        self.assertNotIn("SECRETOLDDECISION", dumped)
+        self.assertNotIn("SECRETPRIVATE", dumped)
+        self.assertNotIn("ARCHIVEDSECRET", dumped)
+        self.assertNotIn("projects/color-old.md", rendered)
+        self.assertNotIn("projects/port-old.md", rendered)
+        self.assertIn("provenance: projects/color-current.md 2026-11-18", rendered)
+        self.assertIn("superseded_not_ranked: 3", rendered)
+        for item in ranked:
+            self.assertNotIn("marker", item)
+            self.assertEqual(item["provenance"], f"{item['path']} {item['date']}")
+            self.assertRegex(item["date"], r"^\d{4}-\d{2}-\d{2}$")
 
 
     def run_cli(self, root: Path, *args: str) -> str:

@@ -4,10 +4,14 @@
 Read-only. Prints normalized keys (max 40 chars), never full message text.
 Input: <root>/_vault/sessions/*/e-*.md, line 1 only: <!-- kasa {JSON} -->.
 
---intents is opt-in. It suggests skill candidates and does not write skills.
+--intents is opt-in. It lists only the open operation families
+(fix, explain, orchestrate), suggests an existing skill, and does not write one.
+Every emitted item has a provenance line: source path and date.
+Decision rank drops a superseded note instead of placing it next to the current one.
 """
 import argparse
 import json
+import os
 import re
 import sys
 from collections import Counter, defaultdict
@@ -20,6 +24,8 @@ MIN_COUNT = 3
 TOP = 15
 KEY_LEN = 40
 REF_CAP = 8
+DECISION_CAP = 8
+NOTE_HEAD = 32_768
 INTENT_MAX = 240
 INJECTED_SPAN = re.compile(
     r"<(attachment|system-reminder|project-context)(?:\s[^>]*)?>.*?(?:</\1\s*>|$)",
@@ -55,21 +61,32 @@ WORKER_KIND = {"sub", "task", "worker", "agent"}
 NUDGE_ONLY = re.compile(
     r"(?i)^[\s\"']*(?:say\s*ok|ok|hi|devam|go on|continue|napiyorduk|soo+)[\s\"'.!]*$"
 )
+NOTE_ROOTS = ("domains", "projects", "thoughts", "_vault", "handoff", "bookmarks")
+DENIED_PARTS = {
+    "private", "journal", "people", "secrets", "credentials",
+    "sessions", "archive", "auto", "inbox", "context-packs",
+}
+SKILL_ROOTS = (
+    Path.home() / ".agents" / "skills",
+    Path(__file__).resolve().parents[1] / "skills",
+)
+SUPERSEDES_LINE = re.compile(r"(?im)^supersedes:\s*(\S+)")
+STATUS_LINE = re.compile(r"(?m)^status:\s*[\"']?([a-z]+)[\"']?\b")
 OPERATIONS = (
     {
         "id": "fix",
         "pattern": re.compile(r"(?i)(?:\bfix\b|\bdüzelt\b)"),
-        "suggestion": "review existing diagnosing-bugs skill for reuse; do not create a duplicate",
+        "skill": "diagnosing-bugs",
     },
     {
         "id": "explain",
         "pattern": re.compile(r"(?i)(?:\bexplain\b|\baçıkl(?:a|ama)\b)"),
-        "suggestion": "review existing clarity skill for reuse; do not create a duplicate",
+        "skill": "clarity",
     },
     {
         "id": "orchestrate",
         "pattern": re.compile(r"(?i)(?:\borchestrate\b|\bworkflowz\b|\borkestre\b)"),
-        "suggestion": "review existing orchestrate skill for reuse; do not create a duplicate",
+        "skill": "orchestrate",
     },
 )
 LIMITATIONS = (
@@ -79,6 +96,7 @@ LIMITATIONS = (
     "Delegated or assistant messages are excluded only when a provenance header says so.",
     "A message matching more than one operation is left ungrouped.",
     "No skill file is written and no shared policy is promoted.",
+    "A superseded decision is omitted from the rank by marker or supersedes link. This is not semantic dedup.",
 )
 
 
@@ -144,6 +162,21 @@ def provenance_delegated(record: dict) -> bool:
     return False
 
 
+def existing_skill(name: str):
+    """Return the skill name only when a SKILL.md is already on disk."""
+    for root in SKILL_ROOTS:
+        if (root / name / "SKILL.md").is_file():
+            return name
+    return None
+
+
+def suggestion_for(op: dict) -> str:
+    """Name an existing skill to reuse. Never propose a new skill."""
+    found = existing_skill(op["skill"])
+    if found:
+        return f"reuse existing {found} skill; do not create a new skill"
+    return "do not create a new skill; no existing skill directory was found"
+
 
 def operation_of(text: str):
     """Return one operation id, or None when the match is absent or ambiguous."""
@@ -194,6 +227,14 @@ def week_of(ts: datetime) -> str:
     return f"{iso.year}-W{iso.week:02d}"
 
 
+def provenance_item(path: Path, root: Path, ts: datetime) -> dict:
+    return {"path": path.relative_to(root).as_posix(), "date": ts.date().isoformat()}
+
+
+def provenance_line(item: dict) -> str:
+    return f"{item['path']} {item['date']}"
+
+
 def read_user(path: Path):
     """Line 1 only. None unless role is exactly user and the header parses."""
     try:
@@ -225,8 +266,19 @@ def select_rows(counts: Counter) -> list:
     return rows[:TOP]
 
 
+def attach_provenance(rows: list, sources: dict) -> list:
+    for row in rows:
+        refs = sorted(
+            sources.get((row["week"], row["key"]), []),
+            key=lambda item: item["path"],
+        )
+        row["provenance"] = refs[:REF_CAP]
+    return rows
+
+
 def collect(root: Path, since: date) -> dict:
     counts: Counter = Counter()
+    sources = defaultdict(list)
     nudge_total = 0
     sessions = Path(root) / "_vault" / "sessions"
     paths = sessions.glob("*/e-*.md") if sessions.is_dir() else ()
@@ -240,11 +292,14 @@ def collect(root: Path, since: date) -> dict:
         key = normalize(text)
         if not key:
             continue
-        counts[(week_of(item["timestamp"]), key)] += 1
+        week = week_of(item["timestamp"])
+        counts[(week, key)] += 1
+        sources[(week, key)].append(provenance_item(path, root, item["timestamp"]))
     return {
         "since": since.isoformat(),
         "nudge_total": nudge_total,
-        "rows": select_rows(counts),
+        "rows": attach_provenance(select_rows(counts), sources),
+        "decisions": collect_decisions(root),
     }
 
 
@@ -279,41 +334,219 @@ def collect_intents(root: Path, since: date) -> dict:
             excluded["ungrouped"] += 1
             continue
         path = item["path"]
-        grouped[op["id"]].append(f"{path.parent.name}/{path.name}")
+        grouped[op["id"]].append({
+            "ref": f"{path.parent.name}/{path.name}",
+            "path": path.relative_to(root).as_posix(),
+            "date": item["timestamp"].date().isoformat(),
+        })
     candidates = []
     for op in OPERATIONS:
-        refs = sorted(grouped.get(op["id"], []))
+        refs = sorted(grouped.get(op["id"], []), key=lambda item: item["path"])
         if len(refs) < MIN_COUNT:
             continue
+        shown = refs[:REF_CAP]
         candidates.append({
             "operation": op["id"],
             "count": len(refs),
-            "suggestion": op["suggestion"],
+            "skill": existing_skill(op["skill"]),
+            "suggestion": suggestion_for(op),
             "ref_count": len(refs),
-            "refs": refs[:REF_CAP],
+            "refs": [item["ref"] for item in shown],
+            "provenance": [{"path": item["path"], "date": item["date"]} for item in shown],
         })
     candidates.sort(key=lambda row: (-row["count"], row["operation"]))
     return {
         "since": since.isoformat(),
         "mode": "intents",
         "writes_skills": False,
+        "operation_families": [op["id"] for op in OPERATIONS],
         "excluded": dict(excluded),
         "candidates": candidates,
         "limitations": list(LIMITATIONS),
+        "decisions": collect_decisions(root),
     }
+
+
+def fold_marker(text: str) -> str:
+    return text.replace("İ", "i").replace("I", "ı").replace("ı", "i").casefold()
+
+
+def status_name(text: str) -> str:
+    match = STATUS_LINE.search(fold_marker(text))
+    return match.group(1) if match else ""
+
+
+def is_superseded(text: str) -> bool:
+    """Marker check only. Same strings the injector penalizes, plus an explicit link."""
+    folded = fold_marker(text)
+    if "[iptal]" in folded:
+        return True
+    if status_name(text) in ("superseded", "canceled", "cancelled"):
+        return True
+    if re.search(r"(?m)^superseded-by:\s*\S", folded):
+        return True
+    if re.search(r"(?m)^>\s*\*\*superseded\b", folded):
+        return True
+    return False
+
+
+def is_decision(text: str) -> bool:
+    folded = fold_marker(text)
+    if is_superseded(text):
+        return True
+    if "**karar:**" in folded or re.search(r"(?m)^##\s+karar\b", folded):
+        return True
+    if re.search(r"type:\s*[\"']?(?:architecture-decision|decision-record)\b", folded):
+        return True
+    if status_name(text) in ("active", "decided"):
+        return True
+    if "[aktif]" in folded:
+        return True
+    return False
+
+
+def supersedes_targets(text: str) -> list:
+    return [match.group(1).strip("\"'") for match in SUPERSEDES_LINE.finditer(text)]
+
+def note_date(path: Path, rel: str, text: str) -> str:
+    match = re.search(r"(\d{4}-\d{2}-\d{2})", rel)
+    if match:
+        try:
+            return datetime.strptime(match.group(1), "%Y-%m-%d").date().isoformat()
+        except ValueError:
+            pass
+    match = re.search(r"(?m)^date:\s*(\d{4}-\d{2}-\d{2})", text)
+    if match:
+        try:
+            return datetime.strptime(match.group(1), "%Y-%m-%d").date().isoformat()
+        except ValueError:
+            pass
+    return datetime.fromtimestamp(path.stat().st_mtime).date().isoformat()
+
+
+def denied_note(rel: str) -> bool:
+    parts = Path(rel).parts
+    if any(part.startswith(".") or part.casefold() in DENIED_PARTS for part in parts):
+        return True
+    return rel == "_vault/tasks" or rel.startswith("_vault/tasks/")
+
+
+def iter_notes(root: Path):
+    root = root.resolve()
+    for name in NOTE_ROOTS:
+        base = root / name
+        if not base.is_dir() or base.is_symlink():
+            continue
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+            rel_dir = Path(dirpath).resolve().relative_to(root).as_posix()
+            if denied_note(rel_dir):
+                dirnames[:] = []
+                continue
+            dirnames[:] = [
+                item for item in dirnames
+                if not item.startswith(".")
+                and item.casefold() not in DENIED_PARTS
+                and not (Path(dirpath) / item).is_symlink()
+                and not denied_note(f"{rel_dir}/{item}" if rel_dir != "." else item)
+            ]
+            for filename in filenames:
+                if not filename.endswith(".md"):
+                    continue
+                path = Path(dirpath) / filename
+                if path.is_symlink():
+                    continue
+                yield path
+
+
+def resolve_target(target: str, by_path: dict):
+    cleaned = target.replace("\\", "/").lstrip("./")
+    if cleaned in by_path:
+        return by_path[cleaned]
+    matches = [item for rel, item in by_path.items() if rel.endswith("/" + cleaned)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def collect_decisions(root: Path) -> dict:
+    """Rank current decisions. A superseded note is not placed beside one."""
+    root = Path(root).resolve()
+    notes = []
+    by_path = {}
+    for path in iter_notes(root):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")[:NOTE_HEAD]
+        except OSError:
+            continue
+        if not is_decision(text):
+            continue
+        rel = path.relative_to(root.resolve()).as_posix()
+        item = {
+            "path": rel,
+            "date": note_date(path, rel, text),
+            "superseded": is_superseded(text),
+            "targets": supersedes_targets(text),
+        }
+        notes.append(item)
+        by_path[rel] = item
+    for item in notes:
+        if item["superseded"]:
+            continue
+        for target in item["targets"]:
+            match = resolve_target(target, by_path)
+            if match is not None and match is not item:
+                match["superseded"] = True
+    ranked = []
+    excluded = []
+    for item in notes:
+        row = {
+            "path": item["path"],
+            "date": item["date"],
+            "provenance": f"{item['path']} {item['date']}",
+        }
+        if item["superseded"]:
+            row["marker"] = "superseded"
+            excluded.append(row)
+        else:
+            ranked.append(row)
+    ranked.sort(key=lambda row: row["path"])
+    ranked.sort(key=lambda row: row["date"], reverse=True)
+    excluded.sort(key=lambda row: (row["date"], row["path"]))
+    return {
+        "ranked": ranked[:DECISION_CAP],
+        "excluded": excluded[:TOP],
+        "superseded_not_ranked": len(excluded),
+    }
+
+
+def render_provenance(lines: list, items: list) -> None:
+    for item in items:
+        lines.append(f"provenance: {provenance_line(item)}")
 
 
 def render_markdown(report: dict) -> str:
     lines = ["| week | key | count |", "|---|---|---|"]
     for row in report["rows"]:
         lines.append(f"| {row['week']} | {row['key']} | {row['count']} |")
+        render_provenance(lines, row["provenance"])
     lines.append("")
     lines.append(f"nudge_total: {report['nudge_total']}")
+    lines.extend(render_decisions(report["decisions"]))
     return "\n".join(lines) + "\n"
 
 
 def render_json(report: dict) -> str:
     return json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+
+
+def render_decisions(decisions: dict) -> list:
+    lines = ["", "decisions:"]
+    if not decisions["ranked"]:
+        lines.append("(none)")
+    for item in decisions["ranked"]:
+        lines.append(f"provenance: {item['provenance']}")
+    lines.append(f"superseded_not_ranked: {decisions['superseded_not_ranked']}")
+    return lines
 
 
 def render_intents_markdown(report: dict) -> str:
@@ -328,8 +561,10 @@ def render_intents_markdown(report: dict) -> str:
         lines.append(
             f"| {row['operation']} | {row['count']} | {row['suggestion']} | {shown} |"
         )
+        render_provenance(lines, row["provenance"])
     lines.append("")
     lines.append("writes_skills: false")
+    lines.append("operation_families: " + ", ".join(report["operation_families"]))
     excluded = report["excluded"]
     lines.append(
         "excluded: "
@@ -338,6 +573,7 @@ def render_intents_markdown(report: dict) -> str:
     lines.append("limitations:")
     for item in report["limitations"]:
         lines.append(f"- {item}")
+    lines.extend(render_decisions(report["decisions"]))
     return "\n".join(lines) + "\n"
 
 
