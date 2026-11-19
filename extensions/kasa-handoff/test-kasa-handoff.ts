@@ -166,6 +166,26 @@ describe("session stop handler", () => {
 		}
 	};
 
+	test("scratch prompts and closing records do not enter a separate vault", () => {
+		withRoot((root) => {
+			const oldTmp = process.env.TMPDIR;
+			const scratch = join(roots, "scratch");
+			mkdirSync(scratch, { recursive: true });
+			process.env.TMPDIR = scratch;
+			try {
+				const { registered, main } = handlers();
+				const ctx = { ...main, cwd: scratch };
+				registered.get("input")?.({ text: "probe-only-intent", source: "interactive" }, ctx);
+				registered.get("tool_call")?.({ toolName: "bash", input: { command: "echo probe" } }, ctx);
+				registered.get("session_stop")?.({ last_assistant_message: message("Probe completed.") }, ctx);
+				expect(() => readFileSync(today(root), "utf8")).toThrow();
+			} finally {
+				if (oldTmp === undefined) delete process.env.TMPDIR;
+				else process.env.TMPDIR = oldTmp;
+			}
+		});
+	});
+
 	test("a tool run writes a derived record and never blocks or continues", () => {
 		withRoot((root) => {
 			const { registered, main } = handlers();

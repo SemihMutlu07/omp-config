@@ -302,6 +302,9 @@ export default function (pi: ExtensionAPI) {
 		intentSaved = true;
 		try {
 			const root = process.env.KASA_ROOT ?? join(homedir(), "Kasa");
+			const tmp = tmpdir();
+			const scratch = (path: string) => path === tmp || path.startsWith(`${tmp}/`);
+			if (scratch(ctx.cwd ?? "") && !scratch(root)) return;
 			writeLine(root, formatIntent(text, new Date(), "omp"), new Date());
 		} catch (error) {
 			pi.logger?.warn?.(`kasa-handoff: ${String(error)}`);

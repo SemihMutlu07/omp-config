@@ -1,25 +1,29 @@
 // omp extension: a local, per-session ledger for the Tern Kokpit.
 //
 // It records three things, all on this machine only (never sent anywhere):
-//   1. What reached the provider: per request, the byte size of each context part (system prompt,
-//      project instructions, tool definitions, user prompts, Kasa reference data, harness notices,
-//      compaction summaries, assistant text, tool calls/results), and whether the Kasa block the
-//      kasa-context extension built is really in the payload.
-//   2. Run evidence: the user's intent, file edits, check commands (tests, type checks, lint) with their
-//      exit result, and the agent's own end-of-turn claim.
-//   3. A verdict per turn that keeps a claim apart from proof: RUNNING, REPORTED_DONE, VERIFIED,
-//      FAILED or BLOCKED. An agent's "done" never becomes VERIFIED without a passing check that ran
-//      after its last edit.
+//   1. What reached the provider hook: per request, the byte size of each context part, and whether
+//      the Kasa block is in that payload. This is not proof the provider received or answered it.
+//   2. Run evidence: the user's intent, file edits, check commands, and the agent's own claim.
+//   3. A verdict per turn: RUNNING, REPORTED_DONE, VERIFIED, FAILED or BLOCKED.
+//
+// VERIFIED is not whole acceptance. It means one recognized check completed with structured exit 0
+// after the last edit and after any later shell or eval side effect, and no unresolved fail or
+// unknown remains for another command and working directory. Echoed runner names, quoted arguments,
+// `|| true`, pipes, background start notices, and stdout text that mentions an exit code are not
+// proof. If execution cannot be shown, the result stays unverified.
 //
 // Files: $XDG_STATE_HOME/omp-cockpit/ledger/<session-id>.jsonl (events) and <session-id>.json (current
-// status). The last provider payload is kept, secrets masked, in <session-id>.last-request.json (mode 0600)
-// so the Kokpit can show the real text of each part on demand.
+// status). The last provider-hook payload is kept, values redacted before JSON is written, in
+// <session-id>.last-request.json (mode 0600). Directory mode is 0700.
 import { appendFileSync, chmodSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const MAX_BYTES = 4 * 1024 * 1024;
+
+export const VERIFICATION_SCOPE =
+	"Passing command evidence is not whole acceptance. VERIFIED only means that same command and cwd completed with structured exit 0 after the last edit and after later shell/eval side effects, and no unresolved fail or unknown remains.";
 
 export function ledgerDir(env: NodeJS.ProcessEnv = process.env): string {
 	const state = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
@@ -38,12 +42,33 @@ const SECRET_PATTERNS: RegExp[] = [
 	/((?:api[_-]?key|token|secret|password|passwd|authorization)["']?\s*[:=]\s*["']?)[^\s"',;]{8,}/gi,
 ];
 
+const BEARER = /\b((?:authorization\s*:\s*)?bearer\s+)([A-Za-z0-9._~+/=-]{8,})/gi;
+const SECRET_KEY = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|authorization|credential)$/i;
+
 export function mask(text: string): string {
 	let out = text;
 	for (const re of SECRET_PATTERNS) {
+		re.lastIndex = 0;
 		out = out.replace(re, (match, prefix) => (typeof prefix === "string" && match.startsWith(prefix) ? `${prefix}«masked»` : "«masked»"));
 	}
+	BEARER.lastIndex = 0;
+	return out.replace(BEARER, (_match, prefix: string) => `${prefix}«masked»`);
+}
+
+/** Redact secret values in the object graph. Call this before JSON.stringify. */
+export function redact(value: unknown): unknown {
+	if (typeof value === "string") return mask(value);
+	if (Array.isArray(value)) return value.map(redact);
+	if (!value || typeof value !== "object") return value;
+	const out: Record<string, unknown> = {};
+	for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+		out[key] = SECRET_KEY.test(key) ? "«masked»" : redact(child);
+	}
 	return out;
+}
+
+export function redactedPayload(payload: unknown): string {
+	return JSON.stringify(redact(payload ?? null));
 }
 
 // ---------------------------------------------------------------- context parts
@@ -154,69 +179,305 @@ export function payloadSizes(payload: unknown): { sizes: Sizes; total: number; m
 
 // ---------------------------------------------------------------- run evidence
 
-/** Commands whose exit code proves or disproves a change: tests, type checks, linters, builds. */
-const CHECK = /(^|[\s;&|(])((bun|npm|pnpm|yarn|deno)\s+(run\s+)?(test|check|lint|typecheck|tsc)\b|pytest|python3?\s+-m\s+(pytest|unittest)|cargo\s+(test|check|clippy|build)|go\s+(test|vet|build)|tsc\b|vitest|jest|ruff|mypy|eslint|biome\s+(check|lint|ci)|luau-analyze|selene|make\s+(test|check)|ctest|phpunit|rspec|mix\s+test|gradle\w*\s+test|flutter\s+test|dart\s+test|bash\s+-n|shellcheck)/;
+type Scanned = { parts: string[]; ops: string[] };
 
-export function isCheckCommand(command: string): boolean {
-	return CHECK.test(command);
+/**
+ * Splits a command on unquoted operators so a runner name can be told from an argument.
+ * This is not a shell parser. `$`, backticks, and process substitution are unsupported and
+ * stay unverified.
+ */
+function splitOps(command: string): Scanned | null {
+	const parts: string[] = [];
+	const ops: string[] = [];
+	let buf = "";
+	let quote: "'" | '"' | null = null;
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i]!;
+		if (ch === "`") return null;
+		if (ch === "$" && quote !== "'") return null;
+		if (quote) {
+			if (ch === "\\" && quote === '"') {
+				buf += ch + (command[i + 1] ?? "");
+				i++;
+				continue;
+			}
+			if (ch === quote) quote = null;
+			buf += ch;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			buf += ch;
+			continue;
+		}
+		if (ch === "\\") {
+			buf += ch + (command[i + 1] ?? "");
+			i++;
+			continue;
+		}
+		if (ch === "#") {
+			while (i + 1 < command.length && command[i + 1] !== "\n") i++;
+			continue;
+		}
+		if ((ch === "<" || ch === ">") && command[i + 1] === "(") return null;
+		const two = command.slice(i, i + 2);
+		if (two === "&&" || two === "||" || two === "|&") {
+			parts.push(buf);
+			ops.push(two);
+			buf = "";
+			i++;
+			continue;
+		}
+		if (ch === "|" || ch === ";" || ch === "\n") {
+			parts.push(buf);
+			ops.push(ch);
+			buf = "";
+			continue;
+		}
+		if (ch === "&") {
+			const prev = command[i - 1];
+			if (prev === ">" || prev === "<") {
+				buf += ch;
+				continue;
+			}
+			if (command[i + 1] === ">") {
+				buf += "&>";
+				i++;
+				if (command[i + 1] === ">") {
+					buf += ">";
+					i++;
+				}
+				continue;
+			}
+			parts.push(buf);
+			ops.push("&");
+			buf = "";
+			continue;
+		}
+		buf += ch;
+	}
+	if (quote) return null;
+	parts.push(buf);
+	return { parts, ops };
 }
 
-const EXIT = /(?:Command )?exited with code (\d+)|exit code[:= ]+(\d+)/i;
+function argvOf(segment: string): string[] | null {
+	const argv: string[] = [];
+	let i = 0;
+	const s = segment.trim();
+	while (i < s.length) {
+		while (i < s.length && /\s/.test(s[i]!)) i++;
+		if (i >= s.length) break;
+		if (s[i] === ">" || s[i] === "<" || /^\d+>&?/.test(s.slice(i))) {
+			while (i < s.length && !/\s/.test(s[i]!)) i++;
+			continue;
+		}
+		let word = "";
+		let q: "'" | '"' | null = null;
+		while (i < s.length) {
+			const ch = s[i]!;
+			if (q) {
+				if (ch === q) {
+					q = null;
+					i++;
+					continue;
+				}
+				word += ch;
+				i++;
+				continue;
+			}
+			if (ch === "'" || ch === '"') {
+				q = ch;
+				i++;
+				continue;
+			}
+			if (/\s/.test(ch) || ch === ">" || ch === "<") break;
+			word += ch;
+			i++;
+		}
+		if (q) return null;
+		if (word) argv.push(word);
+	}
+	while (argv.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0]!)) argv.shift();
+	return argv;
+}
 
-// Output that shows the check did not pass, whatever the exit code (a pipe into `tail` hides it).
-const FAIL_OUT = /No module named|command not found|not found: |ModuleNotFoundError|Traceback \(most recent|\b[1-9]\d* (failed|fail|failing|errors?)\b|^FAIL\b|\bFAILED\b|error TS\d+|SyntaxError|panicked at|no tests (ran|found)|\b0 pass(ed)?\b/im;
-// Output that shows tests or checks ran and passed.
-const PASS_OUT = /\b[1-9]\d* (passed|pass|passing)\b|\bRan \d+ tests?[\s\S]*\bOK\b|^ok\b|test result: ok|All checks passed|Found 0 errors|no issues found|\b0 errors?\b|Success: no issues/im;
+function isCheckArgv(argv: string[]): boolean {
+	if (argv.length === 0) return false;
+	const raw = argv[0]!;
+	const bin = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+	const a1 = argv[1];
+	const a2 = argv[2];
+	if (["pytest", "vitest", "jest", "ruff", "mypy", "eslint", "phpunit", "rspec", "ctest", "luau-analyze", "selene", "shellcheck", "tsc"].includes(bin)) return true;
+	if (["bun", "npm", "pnpm", "yarn", "deno"].includes(bin)) {
+		if (a1 === "test" || a1 === "check" || a1 === "lint" || a1 === "typecheck" || a1 === "tsc") return true;
+		if (a1 === "run" && (a2 === "test" || a2 === "check" || a2 === "lint" || a2 === "typecheck" || a2 === "tsc")) return true;
+	}
+	if (/^python3?(?:\.\d+)?$/.test(bin) && a1 === "-m" && (a2 === "pytest" || a2 === "unittest")) return true;
+	if (bin === "cargo" && (a1 === "test" || a1 === "check" || a1 === "clippy" || a1 === "build")) return true;
+	if (bin === "go" && (a1 === "test" || a1 === "vet" || a1 === "build")) return true;
+	if (bin === "biome" && (a1 === "check" || a1 === "lint" || a1 === "ci")) return true;
+	if (bin === "bash" && a1 === "-n") return true;
+	if (bin === "make" && argv.slice(1).some((arg) => arg === "test" || arg === "check")) return true;
+	if ((bin === "gradle" || bin === "gradlew") && argv.slice(1).includes("test")) return true;
+	if ((bin === "flutter" || bin === "dart") && a1 === "test") return true;
+	if (bin === "mix" && a1 === "test") return true;
+	return false;
+}
+
+function hasRedirect(segment: string): boolean {
+	let quote: "'" | '"' | null = null;
+	for (let i = 0; i < segment.length; i++) {
+		const ch = segment[i]!;
+		if (quote) {
+			if (ch === quote) quote = null;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			continue;
+		}
+		if (ch === "\\") {
+			i++;
+			continue;
+		}
+		if (ch === ">" || ch === "<") return true;
+	}
+	return false;
+}
+
+function attributed(scanned: Scanned): boolean {
+	const last = argvOf(scanned.parts.at(-1) ?? "");
+	if (!last || !isCheckArgv(last)) return false;
+	return scanned.ops.every((op) => op === "&&");
+}
+
+/** True when a check runner is in an executable position. Argument echoes are not checks. */
+export function isCheckCommand(command: string): boolean {
+	const scanned = splitOps(command);
+	if (!scanned) return false;
+	return scanned.parts.some((part) => {
+		const argv = argvOf(part);
+		return argv !== null && isCheckArgv(argv);
+	});
+}
+
+/** A plain check, or `cd dir && check`, whose shell exit is the check's exit. */
+function cleanCheck(command: string): boolean {
+	const scanned = splitOps(command);
+	if (!scanned || scanned.parts.some(hasRedirect) || !attributed(scanned)) return false;
+	if (scanned.parts.length === 1) return true;
+	if (scanned.parts.length === 2 && scanned.ops[0] === "&&") {
+		const argv = argvOf(scanned.parts[0] ?? "");
+		return argv?.[0] === "cd" && argv.length >= 2;
+	}
+	return false;
+}
 
 export type Result = "pass" | "fail" | "unknown";
 
-/**
- * The result of a check from its exit code and output. A pipe hides the check's own exit code, so a piped
- * command passes only with pass output; failure output always wins.
- */
-export function checkResult(command: string, text: string, isError: boolean): { result: Result; exit: number | null } {
-	const m = EXIT.exec(text);
-	const exit = m ? Number(m[1] ?? m[2]) : isError ? 1 : null;
-	if (FAIL_OUT.test(text) || (exit !== null && exit !== 0)) return { result: "fail", exit };
-	const piped = /\|(?!\|)/.test(command) && !/pipefail|PIPESTATUS/.test(command);
-	if (PASS_OUT.test(text)) return { result: "pass", exit: exit ?? 0 };
-	return { result: piped ? "unknown" : "pass", exit: exit ?? 0 };
+function numberField(value: unknown, key: string): number | null {
+	if (!value || typeof value !== "object" || !(key in value)) return null;
+	const field = value[key];
+	return typeof field === "number" && Number.isFinite(field) ? field : null;
 }
 
-const EDIT_TOOLS = new Set(["edit", "write", "ast_edit", "notebook"]);
+function structuredExits(details: unknown): { exits: number[]; running: boolean; timedOut: boolean; failedAsync: boolean } {
+	if (!details || typeof details !== "object") return { exits: [], running: false, timedOut: false, failedAsync: false };
+	const exits: number[] = [];
+	const exitCode = numberField(details, "exitCode");
+	if (exitCode !== null) exits.push(exitCode);
+	const traceStatus = "trace" in details ? numberField(details.trace, "status") : null;
+	if (traceStatus !== null) exits.push(traceStatus);
+	let running = false;
+	let failedAsync = false;
+	if ("async" in details && details.async && typeof details.async === "object" && "state" in details.async) {
+		running = details.async.state === "running";
+		failedAsync = details.async.state === "failed";
+	}
+	return { exits, running, timedOut: "timedOut" in details && details.timedOut === true, failedAsync };
+}
+
+/**
+ * The result of a check. Stdout is not an exit code. A pass requires a completed simple check and
+ * structured exit 0. Swallowed exits, pipes, and background starts stay unknown.
+ */
+export function checkResult(command: string, _text: string, isError: boolean, details?: unknown): { result: Result; exit: number | null } {
+	const scanned = splitOps(command);
+	if (!scanned || !isCheckCommand(command)) return { result: "unknown", exit: null };
+	const meta = structuredExits(details);
+	// isError wins over stdout and over a structured exit of 0. No completed exit stays unknown.
+	if (isError) return { result: "fail", exit: meta.exits.find((exit) => exit !== 0) ?? 1 };
+	if (meta.running || meta.timedOut || !attributed(scanned)) return { result: "unknown", exit: meta.exits.at(-1) ?? null };
+	if (meta.failedAsync) return { result: "fail", exit: meta.exits.find((exit) => exit !== 0) ?? 1 };
+	if (meta.exits.length === 0) return { result: "unknown", exit: null };
+	if (meta.exits.some((exit) => exit !== 0)) return { result: "fail", exit: meta.exits.find((exit) => exit !== 0) ?? 1 };
+	return { result: "pass", exit: 0 };
+}
+
+const EDIT_TOOL: Record<string, true> = { edit: true, write: true, ast_edit: true, notebook: true };
+
 
 export type Verdict = "RUNNING" | "WAITING_FOR_INPUT" | "REPORTED_DONE" | "VERIFIED" | "FAILED" | "BLOCKED";
 
-export type Check = { t: number; cmd: string; exit: number | null; result: Result };
+export type Check = { t: number; cmd: string; cwd?: string; exit: number | null; result: Result };
 
 export type Run = {
 	intent: string;
 	started: number;
 	edits: number;
 	lastEdit: number;
+	lastSideEffect: number;
 	checks: Check[];
 	files: string[];
 };
 
+function blankRun(intent: string): Run {
+	return { intent, started: Date.now(), edits: 0, lastEdit: 0, lastSideEffect: 0, checks: [], files: [] };
+}
+
+function checkKey(check: Check): string {
+	return `${check.cwd ?? ""}\0${check.cmd}`;
+}
+
+function lastWhere(list: Check[], pred: (check: Check) => boolean): Check | undefined {
+	for (let i = list.length - 1; i >= 0; i--) if (pred(list[i]!)) return list[i];
+	return undefined;
+}
+
 /**
- * The verdict of a finished turn. Only a passing check after the last edit is proof; an agent's claim
- * alone is REPORTED_DONE. A failing last check is FAILED even when the agent says it is done.
+ * Only a passing check after the last edit and after later shell/eval side effects is proof.
+ * A failure or unknown stays until that same command and cwd passes. Another command's pass
+ * does not clear it. An agent's claim alone is REPORTED_DONE.
  */
 export function verdictOf(run: Run, claim: string): { verdict: Verdict; reason: string; evidence?: Check } {
 	if (/\b(BLOCKED|PARTIAL)\b|\bengel(lendi|li)\b/i.test(claim.slice(-1500))) {
 		return { verdict: "BLOCKED", reason: "agent reported a blocker" };
 	}
-	const after = run.checks.filter((c) => c.t >= run.lastEdit && c.result !== "unknown");
-	const last = after.at(-1);
-	if (last && last.result === "fail") return { verdict: "FAILED", reason: `last check failed (exit ${last.exit ?? "?"})`, evidence: last };
-	if (last) return { verdict: "VERIFIED", reason: run.edits ? "a check passed after the last edit" : "a check passed", evidence: last };
-	if (run.edits > 0) {
-		const before = run.checks.at(-1);
-		return {
-			verdict: "REPORTED_DONE",
-			reason: before ? "files changed after the last check" : "files changed, no check ran",
-			evidence: before,
-		};
+	const cutoff = Math.max(run.lastEdit, run.lastSideEffect ?? 0);
+	const groups = new Map<string, Check[]>();
+	for (const check of run.checks) {
+		const key = checkKey(check);
+		const list = groups.get(key) ?? [];
+		list.push(check);
+		groups.set(key, list);
+	}
+	let fail: Check | undefined;
+	let unknown: Check | undefined;
+	let pass: Check | undefined;
+	for (const list of groups.values()) {
+		const passAfter = lastWhere(list, (check) => check.result === "pass" && check.t >= cutoff);
+		const failed = lastWhere(list, (check) => check.result === "fail");
+		if (failed && !(passAfter && passAfter.t > failed.t)) fail = failed;
+		const unresolved = lastWhere(list, (check) => check.result === "unknown");
+		if (unresolved && !(passAfter && passAfter.t > unresolved.t)) unknown = unresolved;
+		if (passAfter) pass = passAfter;
+	}
+	if (fail) return { verdict: "FAILED", reason: `check failed and has not passed again (exit ${fail.exit ?? "?"})`, evidence: fail };
+	if (unknown) return { verdict: "REPORTED_DONE", reason: "a check is unverified", evidence: unknown };
+	if (pass) return { verdict: "VERIFIED", reason: run.edits ? "a check passed after the last edit" : "a check passed", evidence: pass };
+	if (run.edits > 0 || (run.lastSideEffect ?? 0) > 0) {
+		return { verdict: "REPORTED_DONE", reason: run.lastSideEffect ? "shell or eval side effect after the last check" : "files changed, no check ran", evidence: run.checks.at(-1) };
 	}
 	return { verdict: "REPORTED_DONE", reason: run.checks.length ? "no edits; checks ran" : "answer only, no check ran" };
 }
@@ -246,7 +507,12 @@ function append(file: string, line: unknown) {
 	} catch {
 		/* no log yet */
 	}
-	appendFileSync(file, `${JSON.stringify(line)}\n`);
+	appendFileSync(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+	try {
+		chmodSync(file, 0o600);
+	} catch {
+		/* ignore */
+	}
 }
 
 function textOf(content: unknown): string {
@@ -255,13 +521,26 @@ function textOf(content: unknown): string {
 	return content.map(textOfBlock).filter(Boolean).join("\n");
 }
 
+function cwdOf(details: unknown, ctx: Ctx): string {
+	if (details && typeof details === "object" && "cwd" in details && typeof details.cwd === "string" && details.cwd) return details.cwd;
+	return ctx.cwd ?? "";
+}
+
+function purposeOf(event: unknown): string {
+	if (!event || typeof event !== "object" || !("purpose" in event) || typeof event.purpose !== "string") return "unknown";
+	const purpose = event.purpose.trim();
+	return purpose ? purpose.slice(0, 64) : "unknown";
+}
+
+
 /** Records one event for the session; kasa-context calls this for its retrieval stage. */
 export function record(ctx: Ctx, event: Record<string, unknown>) {
 	const s = sessionOf(ctx);
 	if (!s) return;
 	try {
 		const dir = ledgerDir();
-		mkdirSync(dir, { recursive: true });
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		chmodSync(dir, 0o700);
 		append(join(dir, `${s.id}.jsonl`), { t: Date.now(), agent: ctx.agent?.kind === "sub" ? ctx.agent.name ?? "sub" : "main", ...event });
 	} catch {
 		/* the ledger must never break a session */
@@ -271,7 +550,8 @@ export function record(ctx: Ctx, event: Record<string, unknown>) {
 export default function (pi: ExtensionAPI): void {
 	const dir = ledgerDir();
 	try {
-		mkdirSync(dir, { recursive: true });
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		chmodSync(dir, 0o700);
 	} catch {
 		return;
 	}
@@ -279,9 +559,13 @@ export default function (pi: ExtensionAPI): void {
 	let verdict: Verdict | null = null;
 	let requests = 0;
 	let lastKasa: { sha: string; probe: string; paths: string[] } | null = null;
-	let mainModel: string | undefined;
+	let tick = 0;
 	// Verdict reason, claim and the last real request; kept across status writes of the turn.
 	let extra: Record<string, unknown> = {};
+	const stamp = () => {
+		tick = Math.max(tick + 1, Date.now());
+		return tick;
+	};
 
 	const writeStatus = (ctx: Ctx) => {
 		const s = sessionOf(ctx);
@@ -299,8 +583,11 @@ export default function (pi: ExtensionAPI): void {
 				checks: run?.checks.slice(-5) ?? [],
 				requests,
 				...extra,
+				verification_scope: VERIFICATION_SCOPE,
 			};
-			writeFileSync(join(dir, `${s.id}.json`), JSON.stringify(status));
+			const file = join(dir, `${s.id}.json`);
+			writeFileSync(file, JSON.stringify(status), { mode: 0o600 });
+			chmodSync(file, 0o600);
 		} catch {
 			/* ignore */
 		}
@@ -311,33 +598,38 @@ export default function (pi: ExtensionAPI): void {
 		if (ctx.agent?.kind === "sub") return;
 		const text = typeof event?.prompt === "string" ? event.prompt : "";
 		if (!text.trim()) return;
-		run = { intent: mask(text.slice(0, 600)), started: Date.now(), edits: 0, lastEdit: 0, checks: [], files: [] };
+		run = blankRun(mask(text.slice(0, 600)));
 		verdict = "RUNNING";
-		mainModel = ctx.model?.id;
 		extra = {};
 		record(ctx, { k: "intent", text: run.intent });
 		writeStatus(ctx);
 		return undefined;
 	});
 
-	pi.on("tool_result", (event: { toolName?: string; input?: Record<string, unknown>; content?: unknown; isError?: boolean }, ctx: Ctx) => {
+	pi.on("tool_result", (event: { toolName?: string; input?: Record<string, unknown>; content?: unknown; isError?: boolean; details?: unknown }, ctx: Ctx) => {
 		const tool = String(event?.toolName ?? "?");
-		if (!run) run = { intent: "", started: Date.now(), edits: 0, lastEdit: 0, checks: [], files: [] };
-		if (EDIT_TOOLS.has(tool) && !event.isError) {
+		if (!run) run = blankRun("");
+		if (EDIT_TOOL[tool] && !event.isError) {
 			const raw = event.input?.path ?? event.input?.file_path;
 			let path = typeof raw === "string" ? raw : "";
 			if (!path && typeof event.input?.input === "string") path = /^\[([^\]#\n]+)#[0-9A-Fa-f]{4}\]$/m.exec(event.input.input)?.[1] ?? "";
 			run.edits += 1;
-			run.lastEdit = Date.now();
+			run.lastEdit = stamp();
 			if (path && !run.files.includes(path)) run.files.push(path);
 			record(ctx, { k: "edit", tool, path });
 		} else if (tool === "bash" || tool === "eval") {
 			const cmd = String(event.input?.command ?? event.input?.code ?? "");
-			if (isCheckCommand(cmd)) {
+			const t = stamp();
+			if (tool === "bash" && isCheckCommand(cmd)) {
 				const out = textOf(event.content);
-				const check: Check = { t: Date.now(), cmd: mask(cmd.slice(0, 240)), ...checkResult(cmd, out, Boolean(event.isError)) };
+				const check: Check = { t, cmd: mask(cmd.slice(0, 240)), cwd: cwdOf(event.details, ctx), ...checkResult(cmd, out, Boolean(event.isError), event.details) };
 				run.checks.push(check);
 				record(ctx, { k: "check", ...check, tail: mask(out.slice(-400)) });
+			}
+			// Unknown shell or eval side effects invalidate earlier proof. A clean check does not.
+			if (tool === "eval" || !cleanCheck(cmd)) {
+				run.lastSideEffect = stamp();
+				record(ctx, { k: "side_effect", tool, cmd: mask(cmd.slice(0, 240)) });
 			}
 		}
 		if (ctx.agent?.kind !== "sub") writeStatus(ctx);
@@ -375,31 +667,31 @@ export default function (pi: ExtensionAPI): void {
 		}
 	});
 
-	// Stage 2 (provider): what is really sent.
-	pi.on("before_provider_request", (event: { payload?: unknown }, ctx: Ctx) => {
+	// Stage 2 (provider hook): what the hook sees. Purpose is recorded only when the event exposes it.
+	pi.on("before_provider_request", (event: { payload?: unknown; purpose?: unknown }, ctx: Ctx) => {
 		try {
-			const { sizes, total, messages } = payloadSizes(event?.payload);
-			const json = JSON.stringify(event?.payload ?? null);
-			// Title, handoff and other helper calls run on another model or with almost no tools.
-			const aux = (mainModel !== undefined && ctx.model?.id !== mainModel) || (sizes.tools ?? 0) < 2000;
-			if (!aux) requests += 1;
-			const kasaSent = lastKasa && !aux ? json.includes(JSON.stringify(lastKasa.probe).slice(1, -1)) : null;
+			const payload = event?.payload;
+			const { sizes, total, messages } = payloadSizes(payload);
+			const original = JSON.stringify(payload ?? null);
+			const purpose = purposeOf(event);
+			requests += 1;
+			const kasaSent = lastKasa ? original.includes(JSON.stringify(lastKasa.probe).slice(1, -1)) : null;
 			record(ctx, {
 				k: "request",
 				n: requests,
-				aux,
+				purpose,
 				model: ctx.model ? `${ctx.model.provider ?? ""}/${ctx.model.id ?? ""}` : undefined,
 				total,
 				messages,
 				sizes,
-				kasa: lastKasa && !aux ? { sha: lastKasa.sha, paths: lastKasa.paths, sent: kasaSent } : null,
+				kasa: lastKasa ? { sha: lastKasa.sha, paths: lastKasa.paths, sent: kasaSent } : null,
 			});
 			const s = sessionOf(ctx);
-			if (s && ctx.agent?.kind !== "sub" && !aux) {
+			if (s && ctx.agent?.kind !== "sub") {
 				const file = join(dir, `${s.id}.last-request.json`);
-				writeFileSync(file, mask(json));
+				writeFileSync(file, redactedPayload(payload), { mode: 0o600 });
 				chmodSync(file, 0o600);
-				extra.last_request = { t: Date.now(), total, sizes, kasa_sent: kasaSent, kasa_paths: lastKasa?.paths ?? [] };
+				extra.last_request = { t: Date.now(), total, sizes, kasa_sent: kasaSent, kasa_paths: lastKasa?.paths ?? [], purpose };
 				writeStatus(ctx);
 			}
 		} catch {

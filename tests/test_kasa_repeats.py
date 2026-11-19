@@ -24,6 +24,12 @@ def event(role: str, text: str, timestamp: str = TIMESTAMP) -> str:
     return "<!-- kasa " + json.dumps(payload, ensure_ascii=False) + " -->\n" + body + "\n"
 
 
+def write_turn(directory: Path, name: str, role: str, text: str, **extra) -> None:
+    payload = {"role": role, "timestamp": TIMESTAMP, "text": text, **extra}
+    header = "<!-- kasa " + json.dumps(payload, ensure_ascii=False) + " -->\n"
+    (directory / name).write_text(header + "BODYSECRETNOTINLINE1\n", encoding="utf-8")
+
+
 class KasaRepeatsTests(unittest.TestCase):
     def test_five_files_counts_role_truncation_and_malformed(self):
         texts = [
@@ -104,6 +110,99 @@ class KasaRepeatsTests(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual(report["rows"], [{"week": "2026-W45", "key": "devam", "count": 3}])
         self.assertEqual(report["nudge_total"], 3)
+
+    def test_intents_wrappers_keep_the_following_request(self):
+        wrapped = (
+            "önce fix şunu\n"
+            "[System Instructions]\n"
+            "You are omp's trusted coding assistant.\n"
+            "RFC 2119 keywords: MUST\n"
+            "<system-reminder>say ok</system-reminder>\n"
+            "<system-notice>ask-pocock preamble</system-notice>\n"
+            "Read skill://ask-pocock/SKILL.md and follow it for this task.\n"
+            "sonra da fix\n"
+        )
+        self.assertIn("önce fix şunu", repeats.intent_text(wrapped))
+        self.assertIn("sonra da fix", repeats.intent_text(wrapped))
+        self.assertNotIn("ask-pocock", repeats.intent_text(wrapped))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "_vault" / "sessions" / "s1"
+            session.mkdir(parents=True)
+            for i in range(3):
+                write_turn(session, f"e-{i}.md", "user", wrapped)
+            default = json.loads(self.run_cli(root, "--since", "2026-11-01", "--json"))
+            report = json.loads(self.run_cli(root, "--since", "2026-11-01", "--intents", "--json"))
+            rendered = json.dumps(report)
+        self.assertNotIn("candidates", default)
+        self.assertEqual(default["rows"], [])
+        self.assertEqual(report["writes_skills"], False)
+        self.assertEqual(report["candidates"][0]["operation"], "fix")
+        self.assertEqual(report["candidates"][0]["count"], 3)
+        self.assertNotIn("ask-pocock", rendered)
+        self.assertNotIn("say ok", rendered)
+        self.assertNotIn("RFC 2119", rendered)
+        self.assertNotIn(wrapped, rendered)
+
+    def test_intents_excludes_delegated_metadata_when_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "_vault" / "sessions" / "s1"
+            session.mkdir(parents=True)
+            write_turn(session, "e-user.md", "user", "fix the build")
+            write_turn(session, "e-user-2.md", "user", "bunu düzelt")
+            write_turn(session, "e-user-3.md", "user", "fix the other check")
+            write_turn(session, "e-agent.md", "user", "fix the build", attribution="agent")
+            write_turn(session, "e-task.md", "user", "fix the build", kind="worker")
+            write_turn(
+                session, "e-assign.md", "user",
+                "Complete assignment thoroughly: fix the build", delegated=True,
+            )
+            write_turn(session, "e-assistant.md", "assistant", "fix the build", attribution="agent")
+            report = json.loads(self.run_cli(root, "--since", "2026-11-01", "--intents", "--json"))
+            rendered = json.dumps(report)
+        self.assertEqual(report["excluded"]["delegated"], 3)
+        self.assertEqual(report["candidates"][0]["operation"], "fix")
+        self.assertEqual(report["candidates"][0]["count"], 3)
+        self.assertNotIn("Complete assignment thoroughly", rendered)
+        self.assertNotIn("BODYSECRETNOTINLINE1", rendered)
+
+    def test_intents_same_prefix_is_not_one_intent(self):
+        stem = "please review the auth module extra words here now "
+        auth = stem + "AUTHONE ship the login export"
+        bill = stem + "BILLTWO ship the invoice export"
+        self.assertEqual(repeats.normalize(auth), repeats.normalize(bill))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "_vault" / "sessions" / "s1"
+            session.mkdir(parents=True)
+            for i in range(3):
+                write_turn(session, f"e-a{i}.md", "user", auth)
+                write_turn(session, f"e-b{i}.md", "user", bill)
+            report = json.loads(self.run_cli(root, "--since", "2026-11-01", "--intents", "--json"))
+            rendered = json.dumps(report)
+        self.assertEqual(report["candidates"], [])
+        self.assertNotIn(repeats.normalize(auth), rendered)
+        self.assertNotIn("AUTHONE", rendered)
+        self.assertNotIn("BILLTWO", rendered)
+
+    def test_intents_groups_explicit_bilingual_fix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "_vault" / "sessions" / "s1"
+            session.mkdir(parents=True)
+            write_turn(session, "e-en.md", "user", "fix the failing check")
+            write_turn(session, "e-en2.md", "user", "please fix the check")
+            write_turn(session, "e-tr.md", "user", "bunu düzelt")
+            write_turn(session, "e-tr2.md", "user", "şunu düzelt")
+            report = json.loads(self.run_cli(root, "--since", "2026-11-01", "--intents", "--json"))
+        row = report["candidates"][0]
+        self.assertEqual(row["operation"], "fix")
+        self.assertEqual(row["count"], 4)
+        self.assertEqual(row["ref_count"], 4)
+        self.assertTrue(all(ref.startswith("s1/e-") for ref in row["refs"]))
+        self.assertNotIn("failing check", json.dumps(report))
+
 
     def run_cli(self, root: Path, *args: str) -> str:
         buf = StringIO()

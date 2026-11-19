@@ -65,9 +65,8 @@ export default function (pi: ExtensionAPI) {
 		const started = Date.now();
 		const ref = await retrieve(prompt, ctx.cwd, ctx.agent.kind === "main");
 		last = ref;
-		// Stage 1 for the agent-ledger extension: what was retrieved and built, with a probe line
-		// it can look for in the provider payload (stage 2). Only metadata and one excerpt line leave here.
-		const lines = (ref.content ?? "").split("\n").map((line) => line.trim()).filter((line) => line.length >= 24);
+		// Stage 1 metadata plus the full built block, shared only on the in-process event bus.
+		// The ledger compares the whole block at the provider hook and excludes it from retrieval logs.
 		pi.events?.emit("kasa-context:built", {
 			session: ctx.sessionManager?.getSessionId(),
 			agent: ctx.agent.kind === "sub" ? ctx.agent.name : "main",
@@ -77,8 +76,8 @@ export default function (pi: ExtensionAPI) {
 			refreshed_at: ref.refreshed_at,
 			error: ref.error,
 			ms: Date.now() - started,
-			probe: lines.at(-1)?.slice(0, 120),
-			sha: new Bun.CryptoHasher("sha1").update(ref.content ?? "").digest("hex").slice(0, 12),
+			probe: ref.content || undefined,
+			sha: new Bun.CryptoHasher("sha256").update(ref.content ?? "").digest("hex"),
 		});
 		if (ctx.agent.kind === "main" && ctx.ui) {
 			const sizeKb = (ref.bytes / 1024).toFixed(1);
