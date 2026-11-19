@@ -327,3 +327,165 @@ test("extension runtime records real passes, failures, and the reviewer countere
 		rmSync(root, { recursive: true, force: true });
 	}
 }, 30000);
+
+function withLedger(
+	session: string,
+	body: (
+		handlers: Map<string, Handler>,
+		ctx: { cwd: string; agent: { kind: string; name: string }; model: { id: string; provider: string }; sessionManager: { getSessionId: () => string; getSessionFile: () => undefined } },
+		readStatus: () => { verdict: string; checks: { cmd: string; cwd?: string; result: string; exit: number | null }[]; requests: number },
+		events: () => { k?: string; purpose?: string }[],
+	) => void,
+) {
+	const prev = process.env.XDG_STATE_HOME;
+	const root = mkdtempSync(join(tmpdir(), "ledger-f-"));
+	process.env.XDG_STATE_HOME = join(root, "state");
+	try {
+		const handlers = boot();
+		const ctx = {
+			cwd: "/proj",
+			agent: { kind: "main" as const, name: "main" },
+			model: { id: "grok-4.7", provider: "xai" },
+			sessionManager: { getSessionId: () => session, getSessionFile: () => undefined },
+		};
+		const readStatus = () => JSON.parse(readFileSync(join(ledgerDir(), `${session}.json`), "utf8"));
+		const events = () =>
+			readFileSync(join(ledgerDir(), `${session}.jsonl`), "utf8")
+				.trim()
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => JSON.parse(line) as { k?: string; purpose?: string });
+		body(handlers, ctx, readStatus, events);
+	} finally {
+		if (prev === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = prev;
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+const finishedBash = { timeoutSeconds: 300, wallTimeMs: 40 };
+
+describe("review findings 1-7", () => {
+	test("finding 1: echo and quoted arguments are not executed checks", () => {
+		expect(isCheckCommand("echo pytest")).toBe(false);
+		expect(isCheckCommand('echo "pytest"')).toBe(false);
+		expect(isCheckCommand("echo 'bun test'")).toBe(false);
+		expect(isCheckCommand("printf '%s\\n' pytest")).toBe(false);
+		expect(isCheckCommand("python3 -m pytest -q")).toBe(true);
+		expect(isCheckCommand("cd proj && bun test extensions/test-agent-ledger.ts")).toBe(true);
+	});
+
+	test("finding 2: a pass needs a finished check, not a swallowed exit or a background start", () => {
+		expect(checkResult("pytest >/dev/null 2>&1 || true", "", false, { ...finishedBash, trace: { status: 0 } }).result).toBe("unknown");
+		expect(checkResult("pytest", "Backgrounded as job bg_1; its output is injected into the conversation as a follow-up the moment it finishes.", false, { trace: { status: 0 }, timeoutSeconds: 300 }).result).toBe("unknown");
+		expect(checkResult("pytest", "Backgrounded as job bg_1", false, { async: { state: "running", jobId: "bg_1", type: "bash" }, timeoutSeconds: 300 }).result).toBe("unknown");
+		expect(checkResult("pytest", "10 pass\n", false).result).toBe("unknown");
+		expect(checkResult("bun test", "10 pass\n", false, finishedBash).result).toBe("pass");
+		expect(checkResult("pytest", "10 pass\n", false, { ...finishedBash, async: { state: "completed", jobId: "bg_1", type: "bash" } }).result).toBe("pass");
+		withLedger("finding-2", (handlers, ctx, readStatus) => {
+			handlers.get("before_agent_start")?.({ prompt: "prove" }, ctx);
+			handlers.get("tool_result")?.({
+				toolName: "bash",
+				input: { command: "bun test" },
+				content: [{ type: "text", text: "10 pass\n" }],
+				isError: false,
+				details: { ...finishedBash, cwd: "/proj" },
+			}, ctx);
+			handlers.get("agent_end")?.({ messages: [{ role: "assistant", content: "done" }] }, ctx);
+			expect(readStatus().verdict).toBe("VERIFIED");
+			expect(readStatus().checks.at(-1)?.exit).toBe(0);
+		});
+	});
+
+	test("finding 3: isError and a nonzero footer beat an earlier stdout exit 0", () => {
+		expect(checkResult("bun test", "exit code: 0\n\nCommand exited with code 1", true, { trace: { status: 0 } }).result).toBe("fail");
+		expect(checkResult("bun test", "exit code: 0\n\nCommand exited with code 1", false, finishedBash).result).toBe("fail");
+	});
+
+	test("finding 4: a pass in another tool cwd does not clear a failure", () => {
+		withLedger("finding-4", (handlers, ctx, readStatus) => {
+			handlers.get("before_agent_start")?.({ prompt: "prove" }, ctx);
+			handlers.get("tool_result")?.({
+				toolName: "bash",
+				input: { command: "bun test" },
+				content: [{ type: "text", text: "1 fail\n\nCommand exited with code 1" }],
+				isError: true,
+				details: { exitCode: 1, cwd: "/proj" },
+			}, ctx);
+			handlers.get("tool_result")?.({
+				toolName: "bash",
+				input: { command: "bun test", cwd: "/other" },
+				content: [{ type: "text", text: "10 pass\n" }],
+				isError: false,
+				details: { trace: { status: 0 } },
+			}, ctx);
+			handlers.get("agent_end")?.({ messages: [{ role: "assistant", content: "done" }] }, ctx);
+			const status = readStatus();
+			expect(status.verdict).toBe("FAILED");
+			expect(status.checks.some((check) => check.cwd === "/other" && check.result === "pass")).toBe(true);
+		});
+	});
+
+	test("finding 5: a shell or eval write after a check, even at the same time, is not proof", () => {
+		const sameTime = run({ checks: [{ t: 5, cmd: "bun test", cwd: "/proj", exit: 0, result: "pass" }], lastSideEffect: 5 });
+		expect(verdictOf(sameTime, "done").verdict).not.toBe("VERIFIED");
+		withLedger("finding-5", (handlers, ctx, readStatus) => {
+			const pass = () =>
+				handlers.get("tool_result")?.({
+					toolName: "bash",
+					input: { command: "bun test" },
+					content: [{ type: "text", text: "10 pass\n" }],
+					isError: false,
+					details: { trace: { status: 0 }, cwd: "/proj" },
+				}, ctx);
+			const end = () => handlers.get("agent_end")?.({ messages: [{ role: "assistant", content: "done" }] }, ctx);
+			handlers.get("before_agent_start")?.({ prompt: "prove" }, ctx);
+			pass();
+			handlers.get("tool_result")?.({
+				toolName: "bash",
+				input: { command: "sed -i 's/a/b/' source.ts" },
+				content: [{ type: "text", text: "" }],
+				isError: false,
+				details: { trace: { status: 0 }, cwd: "/proj" },
+			}, ctx);
+			end();
+			expect(readStatus().verdict).not.toBe("VERIFIED");
+			handlers.get("before_agent_start")?.({ prompt: "prove again" }, ctx);
+			pass();
+			handlers.get("tool_result")?.({
+				toolName: "eval",
+				input: { code: "open('source.ts','w').write('changed')" },
+				content: [{ type: "text", text: "" }],
+				isError: false,
+				details: {},
+			}, ctx);
+			end();
+			expect(readStatus().verdict).not.toBe("VERIFIED");
+		});
+	});
+
+	test("finding 6: api_key and bearer values are redacted before JSON is written", () => {
+		const payload = {
+			messages: [{ content: 'api_key="hunter2hunter2"\nAuthorization: Bearer hunter2hunter2' }],
+			headers: { Authorization: "Bearer hunter2hunter2" },
+			api_key: "hunter2hunter2",
+		};
+		expect(mask(JSON.stringify(payload))).toContain("hunter2hunter2");
+		const saved = redactedPayload(payload);
+		expect(saved).not.toContain("hunter2hunter2");
+		expect(saved).toContain("«masked»");
+	});
+
+	test("finding 7: a request without purpose is recorded as unknown and not dropped", () => {
+		withLedger("finding-7", (handlers, ctx, readStatus, events) => {
+			handlers.get("before_provider_request")?.({
+				payload: { tools: [], model: "fallback-model", messages: [{ role: "user", content: "genuine-request" }] },
+			}, ctx);
+			const requests = events().filter((event) => event.k === "request");
+			expect(requests).toHaveLength(1);
+			expect(requests[0]?.purpose).toBe("unknown");
+			expect(readStatus().requests).toBe(1);
+			expect(readFileSync(join(ledgerDir(), "finding-7.last-request.json"), "utf8")).toContain("genuine-request");
+		});
+	});
+});

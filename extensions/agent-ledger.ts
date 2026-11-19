@@ -382,8 +382,28 @@ function numberField(value: unknown, key: string): number | null {
 	return typeof field === "number" && Number.isFinite(field) ? field : null;
 }
 
-function structuredExits(details: unknown): { exits: number[]; running: boolean; timedOut: boolean; failedAsync: boolean } {
-	if (!details || typeof details !== "object") return { exits: [], running: false, timedOut: false, failedAsync: false };
+const BACKGROUND_NOTICE = /Backgrounded as job \S+/;
+
+function footerExit(text: string): number | null {
+	let found: number | null = null;
+	for (const match of text.matchAll(/Command exited with code (\d+)/g)) {
+		const code = Number(match[1]);
+		if (Number.isFinite(code)) found = code;
+	}
+	return found;
+}
+
+function structuredExits(details: unknown): {
+	exits: number[];
+	running: boolean;
+	timedOut: boolean;
+	failedAsync: boolean;
+	completedAsync: boolean;
+	service: boolean;
+	finished: boolean;
+} {
+	const empty = { exits: [], running: false, timedOut: false, failedAsync: false, completedAsync: false, service: false, finished: false };
+	if (!details || typeof details !== "object") return empty;
 	const exits: number[] = [];
 	const exitCode = numberField(details, "exitCode");
 	if (exitCode !== null) exits.push(exitCode);
@@ -391,28 +411,37 @@ function structuredExits(details: unknown): { exits: number[]; running: boolean;
 	if (traceStatus !== null) exits.push(traceStatus);
 	let running = false;
 	let failedAsync = false;
+	let completedAsync = false;
 	if ("async" in details && details.async && typeof details.async === "object" && "state" in details.async) {
 		running = details.async.state === "running";
 		failedAsync = details.async.state === "failed";
+		completedAsync = details.async.state === "completed";
 	}
-	return { exits, running, timedOut: "timedOut" in details && details.timedOut === true, failedAsync };
+	const service = "service" in details && Boolean(details.service);
+	const timedOut = "timedOut" in details && details.timedOut === true;
+	const finished = numberField(details, "wallTimeMs") !== null && !running && !timedOut && !service && !failedAsync;
+	return { exits, running, timedOut, failedAsync, completedAsync, service, finished };
 }
 
 /**
- * The result of a check. Stdout is not an exit code. A pass requires a completed simple check and
- * structured exit 0. Swallowed exits, pipes, and background starts stay unknown.
+ * The result of a check. Stdout is not an exit code. A pass requires a clean finished check:
+ * structured exit 0, async completion, or a finished bash result that omits exitCode.
+ * The bash tool records exitCode only on failure. Background starts, swallowed exits, pipes,
+ * and missing evidence stay unknown. isError and a nonzero tool footer beat an earlier exit 0.
  */
-export function checkResult(command: string, _text: string, isError: boolean, details?: unknown): { result: Result; exit: number | null } {
+export function checkResult(command: string, text: string, isError: boolean, details?: unknown): { result: Result; exit: number | null } {
 	const scanned = splitOps(command);
 	if (!scanned || !isCheckCommand(command)) return { result: "unknown", exit: null };
 	const meta = structuredExits(details);
-	// isError wins over stdout and over a structured exit of 0. No completed exit stays unknown.
-	if (isError) return { result: "fail", exit: meta.exits.find((exit) => exit !== 0) ?? 1 };
-	if (meta.running || meta.timedOut || !attributed(scanned)) return { result: "unknown", exit: meta.exits.at(-1) ?? null };
+	const footer = footerExit(text);
+	if (BACKGROUND_NOTICE.test(text) && !meta.completedAsync) return { result: "unknown", exit: null };
+	if (isError) return { result: "fail", exit: meta.exits.find((exit) => exit !== 0) ?? (footer !== null && footer !== 0 ? footer : 1) };
+	if (meta.running || meta.timedOut || meta.service || !attributed(scanned)) return { result: "unknown", exit: meta.exits.at(-1) ?? null };
+	if (footer !== null && footer !== 0) return { result: "fail", exit: footer };
 	if (meta.failedAsync) return { result: "fail", exit: meta.exits.find((exit) => exit !== 0) ?? 1 };
-	if (meta.exits.length === 0) return { result: "unknown", exit: null };
 	if (meta.exits.some((exit) => exit !== 0)) return { result: "fail", exit: meta.exits.find((exit) => exit !== 0) ?? 1 };
-	return { result: "pass", exit: 0 };
+	if (meta.exits.length > 0 || meta.finished || meta.completedAsync) return { result: "pass", exit: 0 };
+	return { result: "unknown", exit: null };
 }
 
 const EDIT_TOOL: Record<string, true> = { edit: true, write: true, ast_edit: true, notebook: true };
@@ -455,6 +484,7 @@ export function verdictOf(run: Run, claim: string): { verdict: Verdict; reason: 
 		return { verdict: "BLOCKED", reason: "agent reported a blocker" };
 	}
 	const cutoff = Math.max(run.lastEdit, run.lastSideEffect ?? 0);
+	const fresh = (check: Check) => cutoff === 0 || check.t > cutoff;
 	const groups = new Map<string, Check[]>();
 	for (const check of run.checks) {
 		const key = checkKey(check);
@@ -466,7 +496,7 @@ export function verdictOf(run: Run, claim: string): { verdict: Verdict; reason: 
 	let unknown: Check | undefined;
 	let pass: Check | undefined;
 	for (const list of groups.values()) {
-		const passAfter = lastWhere(list, (check) => check.result === "pass" && check.t >= cutoff);
+		const passAfter = lastWhere(list, (check) => check.result === "pass" && fresh(check));
 		const failed = lastWhere(list, (check) => check.result === "fail");
 		if (failed && !(passAfter && passAfter.t > failed.t)) fail = failed;
 		const unresolved = lastWhere(list, (check) => check.result === "unknown");
@@ -521,9 +551,13 @@ function textOf(content: unknown): string {
 	return content.map(textOfBlock).filter(Boolean).join("\n");
 }
 
-function cwdOf(details: unknown, ctx: Ctx): string {
-	if (details && typeof details === "object" && "cwd" in details && typeof details.cwd === "string" && details.cwd) return details.cwd;
-	return ctx.cwd ?? "";
+function cwdOf(input: unknown, details: unknown, ctx: Ctx): string {
+	const read = (value: unknown): string => {
+		if (!value || typeof value !== "object" || !("cwd" in value)) return "";
+		const cwd = value.cwd;
+		return typeof cwd === "string" && cwd ? cwd : "";
+	};
+	return read(details) || read(input) || ctx.cwd || "";
 }
 
 function purposeOf(event: unknown): string {
@@ -622,7 +656,7 @@ export default function (pi: ExtensionAPI): void {
 			const t = stamp();
 			if (tool === "bash" && isCheckCommand(cmd)) {
 				const out = textOf(event.content);
-				const check: Check = { t, cmd: mask(cmd.slice(0, 240)), cwd: cwdOf(event.details, ctx), ...checkResult(cmd, out, Boolean(event.isError), event.details) };
+				const check: Check = { t, cmd: mask(cmd.slice(0, 240)), cwd: cwdOf(event.input, event.details, ctx), ...checkResult(cmd, out, Boolean(event.isError), event.details) };
 				run.checks.push(check);
 				record(ctx, { k: "check", ...check, tail: mask(out.slice(-400)) });
 			}
