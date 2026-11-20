@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import extension, {
 	isIncompleteSessionRead,
+	pageWasCut,
 	sessionReadTarget,
+	spanFromPath,
 	textOf,
 } from "./session-read-gate.js";
 
@@ -54,6 +56,12 @@ describe("incomplete detection", () => {
 
 	test("a cut page is incomplete", () => {
 		expect(isIncompleteSessionRead("Some lines truncated to 512 bytes", "read /agent/sessions/a.jsonl")).toBe(true);
+	});
+
+	test("a numbered truncation quote is file content, not a cut page", () => {
+		expect(pageWasCut("1991:[Some lines truncated to 768 bytes]")).toBe(false);
+		expect(pageWasCut("[Some lines truncated to 512 bytes]")).toBe(true);
+		expect(spanFromPath("/tmp/x.md:1-12:raw")).toEqual({ start: 1, end: 12 });
 	});
 });
 

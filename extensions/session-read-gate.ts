@@ -81,14 +81,26 @@ export function completionOf(text: string): { file: string; lines: number } | nu
 	return { file: match[1], lines: Number(match[2]) };
 }
 
-/** Inclusive line span from a read selector. A bare path or an open end is not a span. */
+/** Inclusive line span from a read selector. A bare path or an open end is not a span. `:raw` is still a span. */
 export function spanFromPath(path: string): Span | null {
-	const range = path.match(/:(\d+)-(\d+)$/);
+	const range = path.match(/:(\d+)-(\d+)(?::raw)?$/);
 	if (!range) return null;
 	const start = Number(range[1]);
 	const end = Number(range[2]);
 	if (start < 1 || end < start) return null;
 	return { start, end };
+}
+
+/**
+ * True when this read was cut by the tool. Numbered file lines are content:
+ * a transcript may quote "truncated" without being a cut page.
+ */
+export function pageWasCut(text: string): boolean {
+	const footer = text
+		.split("\n")
+		.filter((line) => !/^\s*\d+[:|]/.test(line))
+		.join("\n");
+	return INCOMPLETE.test(footer);
 }
 
 /** True when the spans together include every line from 1 through `lines`. */
@@ -119,7 +131,7 @@ export default function (pi: ExtensionAPI) {
 		const text = textOf(event.content);
 		if (event.toolName === "read" && !event.isError) {
 			for (const [key, debt] of debts) {
-				if (!debt.file || !debt.lines || !path.includes(debt.file) || INCOMPLETE.test(text)) continue;
+				if (!debt.file || !debt.lines || !path.includes(debt.file) || pageWasCut(text)) continue;
 				const span = spanFromPath(path);
 				if (!span) continue;
 				debt.spans.push(span);
@@ -127,7 +139,7 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 		const owed = [...debts.entries()].find(([, debt]) => debt.file && path.includes(debt.file));
-		if (owed && event.toolName === "read" && INCOMPLETE.test(text)) {
+		if (owed && event.toolName === "read" && pageWasCut(text)) {
 			const recover = `Continue reading ${owed[1].file} past the cut, until line ${owed[1].lines}. A cut page is not the session.`;
 			debts.set(owed[0], { ...owed[1], recover });
 			return {
