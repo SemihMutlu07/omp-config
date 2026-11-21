@@ -125,7 +125,7 @@ describe("derived record", () => {
 		const text = "**Eklenti artık kapanış satırı istemiyor.** Testler geçti.\n\n- index.ts değişti";
 		expect(deriveRecord(text, { files: ["extensions/kasa-handoff/index.ts"], commands: 2, tools: 3 })).toEqual({
 			done: "Eklenti artık kapanış satırı istemiyor.",
-			proof: "dosya: extensions/kasa-handoff/index.ts; komut: 2",
+			proof: "dosya: extensions/kasa-handoff/index.ts; `komut: 2`",
 			next: "yok",
 		});
 	});
@@ -149,7 +149,7 @@ describe("derived record", () => {
 	test("activity text stays short", () => {
 		const files = ["a", "b", "c", "d", "e", "f"];
 		expect(describeActivity({ files, commands: 0, tools: 6 })).toBe("dosya: c, d, e, f (+2)");
-		expect(describeActivity({ files: [], commands: 0, tools: 2 })).toBe("araç çağrısı: 2");
+		expect(describeActivity({ files: [], commands: 0, tools: 2 })).toBe("`araç çağrısı: 2`");
 		expect(describeActivity(none)).toBe("araç kaydı yok");
 	});
 });
@@ -198,7 +198,7 @@ describe("session stop handler", () => {
 			);
 			expect(result).toBeUndefined();
 			const text = readFileSync(today(root), "utf8");
-			expect(text).toContain("Yaptım: Kural güncellendi. | Kanıt: dosya: AGENTS.md; komut: 1 | Sırada: yok");
+			expect(text).toContain("Yaptım: Kural güncellendi. | Kanıt: dosya: AGENTS.md; `komut: 1` | Sırada: yok");
 		});
 	});
 

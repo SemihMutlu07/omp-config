@@ -119,8 +119,8 @@ export function describeActivity(activity: RunActivity): string {
 		const more = activity.files.length - shown.length;
 		parts.push(`dosya: ${shown.join(", ")}${more > 0 ? ` (+${more})` : ""}`);
 	}
-	if (activity.commands > 0) parts.push(`komut: ${activity.commands}`);
-	if (parts.length === 0) parts.push(activity.tools > 0 ? `araç çağrısı: ${activity.tools}` : "araç kaydı yok");
+	if (activity.commands > 0) parts.push(`\`komut: ${activity.commands}\``);
+	if (parts.length === 0) parts.push(activity.tools > 0 ? `\`araç çağrısı: ${activity.tools}\`` : "araç kaydı yok");
 	return clip(parts.join("; "));
 }
 
