@@ -23,15 +23,15 @@ const LIMIT =
 	/usage limit|rate limit|quota|try again later|too many requests|\b429\b|billing|limit doldu|kapasite doldu|usage wait|reset at/i;
 
 const LEGIT =
-	/karar senin|kararını söyle|kararini soyle|onayını bekliyorum|onayini bekliyorum|onay verirsen|kabul ediyor musun|hangisini istersen|neyi kastettin|do you approve|which do you (?:want|prefer)|sırada:\s*sen\b|ücretsiz deneme|yeniden başlat|satın al|\bpurchase\b|\bdeploy\b|\bpublish\b|anahtarın var mı|anahtarin var mi|\bşifre\b|\bapi[_ -]?key\b|\bcredential/i;
+	/karar senin|kararını söyle|kararini soyle|onayını bekliyorum|onayini bekliyorum|onay verirsen|kabul ediyor musun|hangisini istersen|neyi kastettin|cevab(?:ını|ini) bekliyorum|seni bekliyorum|do you approve|which do you (?:want|prefer)|waiting for (?:you|your)|sırada:\s*sen\b|ücretsiz deneme|yeniden başlat|satın al|\bpurchase\b|\bdeploy\b|\bpublish\b|anahtarın var mı|anahtarin var mi|\bşifre\b|\bapi[_ -]?key\b|\bcredential/i;
 
 const DERIVABLE =
 	/devam ed(?:eyim|elim) mi|should I (?:continue|proceed|keep going)|shall I (?:continue|proceed)|want me to continue|devam etmemi ister misin/i;
 
 const UNFINISHED =
-	/sıradaki (?:tek )?adım|sıradaki iş|sırada:\s*(?!yok\b|sen\b)|doğruluyorum|getireceğim|başlıyorum|basliyorum|yazacağım|yazacagim|çalıştıracağım|calistiracagim|oynatmaya hazır|oynatmaya hazir|başla dediğinde|basla dediginde|I am finding|I['’]ll (?:extract|fix|finish|write|continue|check)|henüz doğrulamadım|henuz dogrulamadm/i;
+	/sıradaki (?:tek )?adım|sıradaki iş|sırada:\s*(?!yok\b|sen\b)|oynatmaya hazır|oynatmaya hazir|başla dediğinde|basla dediginde|henüz doğrulamadım|henuz dogrulamadm|henüz kaydetmedim|henuz kaydetmedim|\bnext I(?:['’]ll| will)\b/i;
 
-const DONE = /sırada:\s*yok\b|bekleyen (?:bir )?(?:şey|iş) yok|\btamamlandı\b|\btamamlandi\b|\bnothing (?:is )?pending\b|\bno pending\b/i;
+const DONE = /sırada:\s*yok\b|bekleyen (?:bir )?(?:şey|iş) yok|\btamamland[ıi](?![\p{L}])|\bnothing (?:is )?pending\b|\bno pending\b/iu;
 
 export type GuardInput = {
 	enabled: boolean;

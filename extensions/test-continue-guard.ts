@@ -167,3 +167,28 @@ describe("extension hook", () => {
 		expect(lastAssistantText({ last_assistant_message: { content: [{ type: "text", text: "." }] } })).toBe(".");
 	});
 });
+
+describe("narrative verbs in a finished summary", () => {
+	const finished = [
+		"Özet: testi doğruluyorum diye üç kez baktım, hepsi geçti. Bitti.",
+		"Rapor yazacağım diye söz vermiştim, yazdım ve kaydettim.",
+		"Başlangıçta başlıyorum demiştim; şimdi iş bitti, diff hazır.",
+	];
+	for (const text of finished) {
+		test(`does not continue: ${text.slice(0, 30)}`, () => {
+			expect(decideContinue(input({ lastAssistantText: text })).action).toBe("stop");
+		});
+	}
+
+	test("a named next step still continues", () => {
+		expect(decideContinue(input({ lastAssistantText: "Kaldığım yer: dosyayı henüz kaydetmedim." })).action).toBe("continue");
+	});
+
+	test("waiting for the user's chat answer stops even with an open todo", () => {
+		expect(decideContinue(input({ openTodos: 1, lastAssistantText: "Cevabını bekliyorum." })).action).toBe("stop");
+	});
+
+	test("Tamamlandı as a standalone claim counts as done", () => {
+		expect(decideContinue(input({ lastAssistantText: "Tamamlandı." })).action).toBe("stop");
+	});
+});
