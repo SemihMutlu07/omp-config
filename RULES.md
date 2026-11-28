@@ -1,6 +1,6 @@
 # Sticky rules for all sessions and subagents
 
-Each bullet is copied word for word from `AGENTS.md`, because subagents do not load that file. Change the wording there first; `tests/test_agents_neutrality.py` fails when the two files differ.
+Each bullet is copied word for word from `~/.agents/AGENTS.md`, because subagents do not load that file. Change the wording there first; `tests/test_agents_neutrality.py` fails when the two files differ.
 
 ## Authority and boundaries
 - Publication, deployment, external messages, purchases, and destructive operations require user authorization. Git commits and pushes do not: make them, then report the hash. Never ask for commit or push approval.
@@ -14,4 +14,4 @@ Each bullet is copied word for word from `AGENTS.md`, because subagents do not l
 - Allow at most two repair rounds per task; escalate missing tools, required independent review, scope/cost decisions, or repeated failures as BLOCKED/PARTIAL. Never report a skipped check or self-review as independent PASS.
 
 ## Language
-- Match the user's current language unless they request another. Lead with the answer in 1–2 sentences; use plain language (Turkish: ISO 24495-1; English: ASD-STE100) and visual/diagram surfaces over walls of text. Do not translate code, file paths, commands, or API names.
+- Match the user's current language unless they request another. Use plain language (Turkish: ISO 24495-1; English: ASD-STE100) and visual/diagram surfaces over walls of text. Do not translate code, file paths, commands, or API names.

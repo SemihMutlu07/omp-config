@@ -10,10 +10,11 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SHARED = ROOT / "AGENTS.md"
-OMP_ONLY = ROOT / "APPEND_SYSTEM.md"
 HOME = Path.home()
+SHARED = (HOME / ".agents/AGENTS.md").resolve()
+OMP_ONLY = ROOT / "APPEND_SYSTEM.md"
 OMP_AGENTS_LINK = HOME / ".omp/agent/AGENTS.md"
+PI_AGENTS_LINK = HOME / ".pi/agent/AGENTS.md"
 OMP_APPENDIX_LINK = HOME / ".omp/agent/APPEND_SYSTEM.md"
 OMP_RULES_LINK = HOME / ".omp/agent/RULES.md"
 RULES = ROOT / "RULES.md"
@@ -72,8 +73,9 @@ class SharedAgentsNeutralityTests(unittest.TestCase):
             self.assertIn(token, appendix)
 
     def test_every_harness_declares_where_it_loads_rules(self):
-        # The split is only real if the shared file says how each side loads it.
-        self.assertIn("APPEND_SYSTEM.md", self.text)
+        # Harnesses symlink AGENTS.md to this file. OMP routing stays in APPEND_SYSTEM.md.
+        self.assertIn("Canonical home is `~/.agents/`", self.text)
+        self.assertIn("`AGENTS.md`", self.text)
 
     def test_retired_harness_leaves_no_traces(self):
         # K-20261108-04 retires OpenCode: no adapter, no config, no contract line.
@@ -123,7 +125,8 @@ class SharedAgentsNeutralityTests(unittest.TestCase):
             self.assertNotIn(token, appendix)
 
     def test_omp_symlinks_resolve_to_repo(self):
-        self.assertEqual(OMP_AGENTS_LINK.resolve(), SHARED.resolve())
+        self.assertEqual(OMP_AGENTS_LINK.resolve(), SHARED)
+        self.assertEqual(PI_AGENTS_LINK.resolve(), SHARED)
         self.assertEqual(OMP_APPENDIX_LINK.resolve(), OMP_ONLY.resolve())
         self.assertEqual(OMP_RULES_LINK.resolve(), RULES.resolve())
         self.assertEqual(OMP_PERSONALITY_LINK.resolve(), PERSONALITY.resolve())
