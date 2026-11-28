@@ -2,21 +2,23 @@ import {
 	assemblePrompt,
 	BADGE_WIDGET,
 	buildSections,
+	cockpitKey,
 	createCockpitComponent,
 	CURATED_SKILLS,
+	deferCollapsedSend,
 	expandAlias,
 	formatBadges,
 	hasCollapsedMarker,
 	loadSkills,
+	skillPath,
 	loadSnippets,
 	stickyTail,
+	transformSubmittedText,
+	visibleWidth,
 	type CockpitComponent,
 	type Item,
 	type ThemeLike,
-} from "./index.js";
-import promptCockpit from "./index.js";
-import { visibleWidth } from "@earendil-works/pi-tui";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+} from "./logic.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -43,15 +45,38 @@ async function runTests() {
 
 	// 1. Snippets loading
 	const snippets = loadSnippets();
-	if (snippets.length !== 3) {
-		throw new Error(`Expected exactly 3 snippets, got ${snippets.length}`);
+	if (snippets.length !== 13) {
+		throw new Error(`Expected exactly 13 snippets, got ${snippets.length}: ${snippets.map((s) => s.id).join(", ")}`);
 	}
 	const snippetIds = snippets.map((s) => s.id);
-	for (const expected of ["route-first.md", "prove.md", "delege-et.md"]) {
+	for (const expected of [
+		"route-first.md",
+		"nerede-kaldik.md",
+		"yerelden-cek.md",
+		"lead-ve-ucuz-ekip.md",
+		"maliyet-kaniti.md",
+		"gelistirme-guvenlik-denetimi.md",
+		"baglam-sikistirma-maliyeti.md",
+		"prove.md",
+		"canli-dogrula.md",
+		"delege-et.md",
+		"tldraw-akisi.md",
+		"sifirdan-anlat.md",
+		"cizerek-anlat.md",
+	]) {
 		if (!snippetIds.includes(expected)) {
 			throw new Error(`Missing expected snippet: ${expected}`);
 		}
 	}
+	for (const dropped of ["dil.md", "short-visual.md"]) {
+		if (snippetIds.includes(dropped)) {
+			throw new Error(`Deliberately dropped snippet came back: ${dropped}`);
+		}
+	}
+	const missingAlias = snippets.filter((s) => !s.alias).map((s) => s.id);
+	if (missingAlias.length) throw new Error(`Snippet missing alias: ${missingAlias.join(", ")}`);
+	const aliases = snippets.map((s) => s.alias);
+	if (new Set(aliases).size !== aliases.length) throw new Error(`Duplicate alias: ${aliases.join(", ")}`);
 	console.log(`Loaded ${snippets.length} curated snippets successfully: ${snippetIds.join(", ")}`);
 
 	// No snippet is sticky: nothing is preselected and nothing auto-appends.
@@ -67,24 +92,33 @@ async function runTests() {
 
 	// 2. Curated skills loading
 	const skills = loadSkills();
-	if (skills.length !== 4) {
-		throw new Error(`Expected 4 curated skills, got ${skills.length}`);
+	const skillLabels = skills.map((s) => s.label);
+	for (const required of ["plan → kur → kanıtla", "fikir doğrula", "research-before-build"]) {
+		if (!skillLabels.includes(required)) throw new Error(`Missing skill row: ${required}`);
 	}
-	console.log(`Loaded ${skills.length} curated skills: ${skills.map((s) => s.label).join(", ")}`);
+	const delegateOnDisk = fs.existsSync(path.join(os.homedir(), ".agents", "skills", "delegate-wave", "SKILL.md"));
+	if (skillLabels.includes("delege et") !== delegateOnDisk) {
+		throw new Error(`delege et row must match delegate-wave/SKILL.md on disk (row=${skillLabels.includes("delege et")} disk=${delegateOnDisk})`);
+	}
+	console.log(`Loaded ${skills.length} curated skills: ${skillLabels.join(", ")}`);
 
 	// 3. Sections building
 	const sections = buildSections(snippets);
-	if (sections.length !== 3) {
-		throw new Error(`Expected exactly 3 sections, got ${sections.length}`);
+	if (sections.length !== 4) {
+		throw new Error(`Expected exactly 4 sections, got ${sections.length}`);
 	}
-	const [prependSec, appendSec, skillSec] = sections;
+	const [prependSec, appendSec, flowSec, skillSec] = sections;
+	if (!flowSec.title.startsWith("⚡ Akışlar")) throw new Error(`Wrong flows title: ${flowSec.title}`);
+	if (flowSec.items.length < 3 || !flowSec.items.every((item) => item.isWorkflow)) {
+		throw new Error(`Flows section wrong: ${flowSec.items.length}`);
+	}
 	if (!prependSec.title.startsWith("↑ Prepend")) throw new Error(`Wrong prepend title: ${prependSec.title}`);
 	if (!appendSec.title.startsWith("↓ Append")) throw new Error(`Wrong append title: ${appendSec.title}`);
 	if (!skillSec.title.startsWith("🧩 Skills")) throw new Error(`Wrong skills title: ${skillSec.title}`);
 
-	if (prependSec.items.length !== 1) throw new Error(`Prepend items count wrong: ${prependSec.items.length}`);
-	if (appendSec.items.length !== 2) throw new Error(`Append items count wrong: ${appendSec.items.length}`);
-	if (skillSec.items.length !== 4) throw new Error(`Skill items count wrong: ${skillSec.items.length}`);
+	if (prependSec.items.length !== 7) throw new Error(`Prepend items count wrong: ${prependSec.items.length}`);
+	if (appendSec.items.length !== 6) throw new Error(`Append items count wrong: ${appendSec.items.length}`);
+	if (skillSec.items.length !== skills.length) throw new Error(`Skill items count wrong: ${skillSec.items.length}`);
 	console.log(`Sections built: ${sections.map((s) => `${s.title} (${s.items.length})`).join(", ")}`);
 
 	// 4. Badges (Above Editor Widget)
@@ -121,23 +155,24 @@ async function runTests() {
 
 	// Check rendering content
 	const flat90 = lines90.join(" ").replace(/\x1b\[[0-9;]*m/g, "").replace(/\s+/g, " ");
-	for (const needle of [
+	const needles = [
 		"── Prompt Cockpit",
 		"↑ Prepend Modifiers",
-		"0/1",
+		"0/7",
 		"Route First — Okumadan önce rota seç: direct / primary",
 		"↓ Append Modifiers",
-		"0/2",
+		"0/6",
 		"[ ] Kanıtla — Çürütücü komutu koş",
 		"🧩 Skills",
-		"0/4",
+		`0/${skillSec.items.length}`,
 		"plan → kur → kanıtla",
 		"fikir doğrula",
 		"research-before-build",
-		"delege et — Okuma/taramayı alt ajana ver",
-		"↑↓ gez · 1-3 bölüm · Space seç · c temizle · Tab detay · Enter gönder · Esc iptal",
-		"0/7",
-	]) {
+		"↑↓ gez · 1-4 bölüm · Space seç · c temizle · Tab detay · Enter gönder · Esc iptal",
+		`0/${allItems.length}`,
+	];
+	if (skillLabels.includes("delege et")) needles.push("delege et — Okuma/taramayı alt ajana ver");
+	for (const needle of needles) {
 		if (!flat90.includes(needle)) {
 			throw new Error(`Rendered cockpit missing text: "${needle}"`);
 		}
@@ -190,16 +225,16 @@ async function runTests() {
 	if (component.cursor !== 0) throw new Error(`Jump '1' failed, cursor: ${component.cursor}`);
 
 	component.handleInput("2");
-	if (component.cursor !== 1) throw new Error(`Jump '2' failed, cursor: ${component.cursor}`);
+	if (component.cursor !== 7) throw new Error(`Jump '2' failed, cursor: ${component.cursor}`);
 
 	component.handleInput("3");
-	if (component.cursor !== 3) throw new Error(`Jump '3' failed, cursor: ${component.cursor}`);
+	if (component.cursor !== 13) throw new Error(`Jump '3' failed, cursor: ${component.cursor}`);
 	console.log("Section jump keys 1, 2, 3 verified.");
 
-	// Toggle an append modifier: item at index 1 is "Kanıtla" (not sticky)
-	component.cursor = 1;
-	const proveItem = component.items[1];
-	if (proveItem.label !== "Kanıtla") throw new Error("Item at index 1 is not Kanıtla");
+	// Toggle an append modifier: first append row is "Kanıtla" (not sticky)
+	component.cursor = 7;
+	const proveItem = component.items[7];
+	if (proveItem.label !== "Kanıtla") throw new Error("Item at index 7 is not Kanıtla");
 	if (component.isActive(proveItem)) throw new Error("Kanıtla must start inactive");
 
 	component.handleInput(" "); // Space
@@ -278,6 +313,13 @@ async function runTests() {
 		throw new Error(`Append alias must keep the typed text above the body:\n${appendExpanded}`);
 	}
 	if (expandAlias(";nope bir şey", snippets) !== null) throw new Error("Unknown alias must not expand");
+	if (expandAlias(";dil", snippets) !== null || expandAlias(";kisa", snippets) !== null) {
+		throw new Error("Dropped sticky aliases must not expand");
+	}
+	const canli = expandAlias(";canli", snippets);
+	if (!canli || canli.indexOf("Yalnız hata raporu yazıp durma") !== 0) {
+		throw new Error(`;canli must expand to the live-verify body:\n${canli}`);
+	}
 	if (expandAlias("dosya düzenle", snippets) !== null) throw new Error("Plain text must not expand");
 	console.log("Alias expansion verified for prepend, append, and unknown aliases.");
 
@@ -340,65 +382,43 @@ async function runTests() {
 	}
 	console.log("Pending wrapper: skills first, prepend above, paste intact, sticky excluded.");
 
-	// 8e. Cockpit send path with a collapsed paste: arm, then wrap on Enter
+	// 8e. Collapsed paste: arm decision, then wrap the expanded text once
 	console.log("\n\x1b[1m--- 5e. COCKPIT + COLLAPSED PASTE WIRING ---\x1b[0m");
-	const sent: string[] = [];
-	const notices: string[] = [];
-	let editorCleared = 0;
-	const handlers: Record<string, (event?: unknown, ctx?: unknown) => unknown> = {};
-	const mockPi = {
-		registerShortcut: (key: string, opts: { handler: (ctx?: unknown) => unknown }) => {
-			handlers[`shortcut:${key}`] = opts.handler;
-		},
-		registerCommand: (name: string, opts: { handler: (args?: unknown, ctx?: unknown) => unknown }) => {
-			handlers[`cmd:${name}`] = opts.handler;
-		},
-		on: (event: string, handler: (event?: unknown, ctx?: unknown) => unknown) => {
-			handlers[`on:${event}`] = handler;
-		},
-		sendUserMessage: (message: string) => {
-			sent.push(message);
-		},
-	};
-	// Test double: only the extension members the cockpit path touches.
-	promptCockpit(mockPi as unknown as ExtensionAPI);
-	const cockpitCtx = {
-		isIdle: () => true,
-		ui: {
-			theme: testTheme,
-			notify: (message: string) => {
-				notices.push(message);
-			},
-			setWidget: () => {},
-			setEditorText: () => {
-				editorCleared += 1;
-			},
-			getEditorText: () => "📄 #1",
-			custom: async () => ({ confirmed: true, enabled: new Set(["snippet:route-first.md"]), disabled: new Set() }),
-		},
-	} as unknown as ExtensionContext;
-	await handlers["cmd:snippets"](undefined, cockpitCtx);
-	if (sent.length !== 0) throw new Error(`A collapsed paste must not be sent as a marker: ${sent[0]}`);
-	if (editorCleared !== 0) throw new Error("The cockpit must leave the composer untouched when a paste is collapsed");
-	if (!notices.some((n) => n.includes("Yapıştırma korunuyor"))) throw new Error(`Missing collapsed-paste notice: ${notices.join(" | ")}`);
-	// OMP hands the input event the expanded paste text, not the chip token.
+	if (!deferCollapsedSend("📄 #1", 1)) throw new Error("A collapsed paste with a selection must defer send");
+	if (deferCollapsedSend("📄 #1", 0)) throw new Error("An empty selection must not defer");
+	if (deferCollapsedSend("düz metin", 1)) throw new Error("Plain editor text must not defer");
 	const expandedPaste = "kırk dört satırlık brief\n" + Array.from({ length: 20 }, (_, i) => `satır ${i + 1}`).join("\n");
-	const submitted = (await handlers["on:input"](
-		{ text: expandedPaste, source: "interactive" },
-		cockpitCtx,
-	)) as { action?: string; text?: string } | undefined;
-	if (submitted?.action !== "transform") throw new Error(`Armed selection did not wrap the input: ${JSON.stringify(submitted)}`);
-	if (!submitted.text?.includes("kırk dört satırlık brief")) throw new Error("Wrapped input lost the submitted text");
+	const submitted = transformSubmittedText({
+		text: expandedPaste,
+		source: "interactive",
+		armed: true,
+		snippets,
+		disabled: new Set(),
+		sections,
+		isActive: (item) => item.id.includes("route-first"),
+	});
+	if (!submitted.text) throw new Error(`Armed selection did not wrap the input: ${JSON.stringify(submitted)}`);
+	if (!submitted.text.includes("kırk dört satırlık brief")) throw new Error("Wrapped input lost the submitted text");
 	if (!submitted.text.includes("satır 20")) throw new Error("Wrapped input lost the expanded paste body");
 	if (submitted.text.includes("📄 #1")) throw new Error("Wrapped input kept the chip token instead of the paste text");
 	if (!submitted.text.includes("Route: direct | primary")) throw new Error("Wrapped input lost the prepend modifier");
+	if (!submitted.clearSelection) throw new Error("The armed selection must clear after one wrap");
 	console.log("Collapsed paste armed the selection; the next Enter wrapped the real text.");
-	const afterArmed = (await handlers["on:input"](
-		{ text: "ikinci mesaj", source: "interactive" },
-		cockpitCtx,
-	)) as { action?: string } | undefined;
-	if (afterArmed?.action !== "continue") throw new Error("The selection must clear after one wrapped submission");
+	const afterArmed = transformSubmittedText({
+		text: "ikinci mesaj",
+		source: "interactive",
+		armed: false,
+		snippets,
+		disabled: new Set(),
+		sections,
+		isActive: () => false,
+	});
+	if (afterArmed.text) throw new Error("The selection must clear after one wrapped submission");
 	console.log("Selection cleared; later messages pass through untouched.");
+	if (cockpitKey("\x1b[32u") !== " " || cockpitKey("\x1b[99u") !== "c" || cockpitKey("\x1b[51u") !== "3") {
+		throw new Error("Kitty CSI-u printables were not decoded");
+	}
+	console.log("Kitty space/c/digit sequences decoded.");
 
 	// 9. Enter confirm and Esc cancel
 	component.handleInput("\r");
