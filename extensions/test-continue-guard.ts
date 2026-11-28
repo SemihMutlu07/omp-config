@@ -1,0 +1,169 @@
+import { describe, expect, test } from "bun:test";
+import extension, {
+	countOpenTodos,
+	decideContinue,
+	isDerivableQuestion,
+	isLegitDecision,
+	lastAssistantText,
+	userSaidStop,
+	type GuardInput,
+} from "./continue-guard.js";
+
+function input(over: Partial<GuardInput> = {}): GuardInput {
+	return {
+		enabled: true,
+		continuesUsed: 0,
+		userSaidStop: false,
+		limitWait: false,
+		askPending: false,
+		openTodos: 0,
+		lastAssistantText: "Sıradaki adım dosyada.",
+		hadToolWork: false,
+		...over,
+	};
+}
+
+describe("stop commands", () => {
+	test("a stop command is a stop", () => {
+		expect(userSaidStop("dur")).toBe(true);
+		expect(userSaidStop("stop now")).toBe(true);
+		expect(userSaidStop("durduralım bu son ders olsun")).toBe(true);
+	});
+
+	test("a complaint about stopping is not a stop command", () => {
+		expect(userSaidStop("neden durdun")).toBe(false);
+		expect(userSaidStop("why on earth did you stop?")).toBe(false);
+		expect(userSaidStop("devam")).toBe(false);
+	});
+});
+
+describe("decideContinue", () => {
+	test("stops when the user said stop, even with open todos", () => {
+		expect(decideContinue(input({ userSaidStop: true, openTodos: 4 })).reason).toBe("user-stop");
+	});
+
+	test("stops on a legitimate decision, even with open todos", () => {
+		const text = "Karar senin, tek soru: Super 4 hafta ücretsiz denemeyi başlatayım mı?";
+		expect(isLegitDecision(text)).toBe(true);
+		expect(decideContinue(input({ lastAssistantText: text, openTodos: 2 })).reason).toBe("legit-decision");
+	});
+
+	test("stops on a limit wait, even if the text also asks to continue", () => {
+		const text = "Rate limit. Should I continue?";
+		expect(decideContinue(input({ lastAssistantText: text, limitWait: true })).reason).toBe("limit-wait");
+	});
+
+	test("stops while an ask is pending", () => {
+		expect(decideContinue(input({ askPending: true, openTodos: 2 })).reason).toBe("ask-pending");
+	});
+
+	test("continues when todos are open and the close is not a question", () => {
+		const decision = decideContinue(input({ openTodos: 3, lastAssistantText: "Kalan iş duruyor." }));
+		expect(decision).toEqual({ action: "continue", reason: "open-todos", message: "devam: 3 açık iş var" });
+	});
+
+	test("continues on a derivable stall question", () => {
+		const text = "Dosya duruyor.\nDevam edeyim mi?";
+		expect(isDerivableQuestion(text)).toBe(true);
+		expect(decideContinue(input({ lastAssistantText: text }))).toEqual({
+			action: "continue",
+			reason: "derivable-question",
+			message: "devam: 1 açık iş var",
+		});
+	});
+
+	test("does not treat a tactic menu as derivable", () => {
+		const text = "İki yol var. Hangisi?";
+		expect(isDerivableQuestion(text)).toBe(false);
+		expect(decideContinue(input({ lastAssistantText: text, openTodos: 1 })).reason).toBe("unknown-question");
+	});
+
+	test("stops after two auto-continues", () => {
+		expect(decideContinue(input({ continuesUsed: 2, openTodos: 1 })).reason).toBe("cap");
+	});
+
+	test("stops when the kill switch is off", () => {
+		expect(decideContinue(input({ enabled: false, openTodos: 1 })).reason).toBe("disabled");
+	});
+
+	test("continues on a named next step", () => {
+		const text = "Sıradaki tek adım: practice oturumunu doğruluyorum, sonra döngü.";
+		expect(decideContinue(input({ lastAssistantText: text })).reason).toBe("unfinished");
+	});
+
+	test("stops when the agent claimed nothing is left", () => {
+		expect(decideContinue(input({ lastAssistantText: "Kanıt tamam. Sırada: yok" })).reason).toBe("settled");
+	});
+
+	test("continues on a dot stop after tool work", () => {
+		expect(decideContinue(input({ lastAssistantText: ".", hadToolWork: true })).reason).toBe("empty-stop");
+	});
+
+	test("does not continue on a dot stop with no tool work", () => {
+		expect(decideContinue(input({ lastAssistantText: ".", hadToolWork: false })).reason).toBe("settled");
+	});
+});
+
+describe("todo count", () => {
+	test("counts pending and in_progress only", () => {
+		expect(
+			countOpenTodos([
+				{ tasks: [{ status: "pending" }, { status: "in_progress" }, { status: "completed" }] },
+			]),
+		).toBe(2);
+	});
+});
+
+describe("extension hook", () => {
+	test("queues one follow-up and does not use the hidden continue path", () => {
+		const sent: unknown[] = [];
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+		extension({
+			on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
+				handlers.set(event, handler);
+			},
+			sendUserMessage(content: unknown, options: unknown) {
+				sent.push({ content, options });
+			},
+		} as never);
+
+		const ctx = { agent: { kind: "main" }, hasPendingMessages: () => false };
+		handlers.get("tool_call")?.({ toolName: "bash" }, ctx);
+		handlers.get("tool_result")?.(
+			{ toolName: "todo", isError: false, details: { phases: [{ tasks: [{ status: "pending" }] }] } },
+			ctx,
+		);
+		const result = handlers.get("session_stop")?.(
+			{ stop_hook_active: false, last_assistant_message: { content: "Kalan iş duruyor." } },
+			ctx,
+		);
+		expect(result).toBeUndefined();
+		expect(sent).toEqual([
+			{
+				content: "devam: 1 açık iş var",
+				options: { deliverAs: "followUp", attribution: "user" },
+			},
+		]);
+	});
+
+	test("does not queue when the user said stop", () => {
+		const sent: unknown[] = [];
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+		extension({
+			on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
+				handlers.set(event, handler);
+			},
+			sendUserMessage(content: unknown) {
+				sent.push(content);
+			},
+		} as never);
+		const ctx = { agent: { kind: "main" }, hasPendingMessages: () => false };
+		handlers.get("input")?.({ text: "dur", source: "interactive" }, ctx);
+		handlers.get("session_stop")?.(
+			{ stop_hook_active: false, last_assistant_message: { content: [{ type: "text", text: "." }] } },
+			ctx,
+		);
+		expect(sent).toEqual([]);
+		expect(lastAssistantText({ last_assistant_message: { content: [{ type: "text", text: "." }] } })).toBe(".");
+	});
+});

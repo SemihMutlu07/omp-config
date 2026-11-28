@@ -263,6 +263,7 @@ No Cloudflare credentials or server definitions were changed.
 ## Read-only Kasa reports
 
 Run reports manually; they install no hook, timer, or background writer.
+Ajan sağlığı (salt okunur, tuş göndermez): `python3 scripts/agents-health.py [--json] [--quiet-min 10]`.
 
 ```bash
 python3 scripts/kasa-repeats.py --root ~/Kasa --since 2026-11-01 --json
