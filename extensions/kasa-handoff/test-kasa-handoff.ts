@@ -264,9 +264,19 @@ describe("session stop handler", () => {
 		withRoot((root) => {
 			const { registered, main } = handlers();
 			const ctx = { ...main, cwd: join(homedir(), "dev", "duolingo") };
-			registered.get("tool_call")?.({ toolName: "bash", input: { command: "echo x" } }, ctx);
+			// A read-only command no longer earns a line; a commit does.
+			registered.get("tool_call")?.({ toolName: "bash", input: { command: "git commit -m x" } }, ctx);
 			registered.get("session_stop")?.({ last_assistant_message: message("Ders bitti.") }, ctx);
 			expect(readFileSync(today(root), "utf8")).toContain("[omp] [duolingo] Yaptım: Ders bitti.");
+		});
+	});
+
+	test("a run that only read writes no closing line", () => {
+		withRoot((root) => {
+			const { registered, main } = handlers();
+			registered.get("tool_call")?.({ toolName: "bash", input: { command: "grep -r foo ." } }, main);
+			registered.get("session_stop")?.({ last_assistant_message: message("Cevap: cevap burada.") }, main);
+			expect(() => readFileSync(today(root), "utf8")).toThrow();
 		});
 	});
 });

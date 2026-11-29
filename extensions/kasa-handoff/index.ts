@@ -32,6 +32,8 @@ const FILE_KEEP = 4;
 // A closing sentence that asks the user for something. Anything else means nothing is pending.
 const ASKS_USER = /(\?\s*$|\bsen(den|in|i)?\b|\bsana\b|semih|onay|karar|istersen|cihaz|telefon|iphone|giri[şs] yap|şifre|token)/i;
 const NOTHING_PENDING = /(gerekmiyor|gerek yok|bekleyen (bir )?(şey|iş) yok|senden bir şey yok)/i;
+/** Commands that change state even without a write-like tool: commits, layout and board edits. */
+const MUTATING_COMMAND = /(^|[\s;&|])(git\s+(commit|push|merge|rebase|cherry-pick)|gh\s+pr|tern\s+(move|close|rename|split|pip|dock)|tuval\s+(card|resolve|close|open|new|branch|link))/;
 const WRITE_TOOL = /(edit|write|patch|replace|create|move|rename|delete)/i;
 
 export type ClosingBlock = { done: string; proof: string; next: string };
@@ -305,8 +307,10 @@ export function writeEntry(root: string, block: ClosingBlock, now: Date, agent: 
 export default function (pi: ExtensionAPI) {
 	let activity: RunActivity = { files: [], commands: 0, tools: 0 };
 	let intentSaved = false;
+	let changes = 0;
 	const resetRun = () => {
 		activity = { files: [], commands: 0, tools: 0 };
+		changes = 0;
 	};
 
 	pi.on("session_start", () => {
@@ -343,7 +347,11 @@ export default function (pi: ExtensionAPI) {
 		const name = typeof call.toolName === "string" ? call.toolName : "";
 		const input = call.input && typeof call.input === "object" ? call.input : {};
 		activity.tools += 1;
-		if (typeof input.command === "string") activity.commands += 1;
+		if (typeof input.command === "string") {
+			activity.commands += 1;
+			// A commit, push, layout move or board edit is a change even when no file was written.
+			if (MUTATING_COMMAND.test(input.command)) changes += 1;
+		}
 		const path = typeof input.path === "string" ? input.path : typeof input.file_path === "string" ? input.file_path : "";
 		if (path && WRITE_TOOL.test(name) && !activity.files.includes(path)) activity.files.push(path);
 	});
@@ -360,7 +368,9 @@ export default function (pi: ExtensionAPI) {
 		if (ctx.agent.kind !== "main" || !event.last_assistant_message) return;
 		const text = assistantText(event.last_assistant_message);
 		const labeled = parseClosingBlock(text);
-		if (!labeled && activity.tools === 0) return;
+		// A run that only read, grepped or answered changed nothing; logging it turns the
+		// handoff into a diary of chat turns and buries the work.
+		if (!labeled && activity.files.length === 0 && changes === 0) return;
 		const record = deriveRecord(text, activity);
 		if (!record) return;
 		try {
