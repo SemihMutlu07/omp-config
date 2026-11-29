@@ -160,8 +160,32 @@ export function clampBytes(line: string, max: number): string {
  * Over budget, Yaptım and Kanıt shrink first: the next session acts on Sırada.
  * Sırada keeps up to NEXT_BYTES; Kanıt keeps at least half of what is left.
  */
-export function formatEntry(block: ClosingBlock, now: Date, agent: string): string {
-	const head = `- ${clock(now)} [${agent}] Yaptım: `;
+export function projectTag(cwd: string): string {
+	const home = homedir();
+	const dev = join(home, "dev");
+	let base = "";
+	if (cwd === dev || cwd.startsWith(`${dev}/`)) {
+		base = cwd.slice(dev.length + 1).split("/")[0] || "dev";
+	} else if (cwd === home || cwd.startsWith(`${home}/`)) {
+		base = cwd.slice(home.length + 1).split("/")[0] || "home";
+	} else {
+		base = cwd.split("/").filter(Boolean).pop() || "cwd";
+	}
+	return base.replace(/[^\w.-]/g, "").slice(0, 40) || "cwd";
+}
+
+function agentHead(now: Date, agent: string, project?: string): string {
+	const proj = project ? ` [${project}]` : "";
+	return `- ${clock(now)} [${agent}]${proj}`;
+}
+
+/**
+ * Over budget, Yaptım and Kanıt shrink first: the next session acts on Sırada.
+ * Sırada keeps up to NEXT_BYTES; Kanıt keeps at least half of what is left.
+ * Optional project keeps `[agent]` so vault scripts still see the old token.
+ */
+export function formatEntry(block: ClosingBlock, now: Date, agent: string, project?: string): string {
+	const head = `${agentHead(now, agent, project)} Yaptım: `;
 	const next = clampBytes(block.next, NEXT_BYTES);
 	const room = ENTRY_BYTES - Buffer.byteLength(`${head} | Kanıt:  | Sırada: ${next}`, "utf8");
 	const proof = clampBytes(block.proof, Math.max(room - Buffer.byteLength(block.done, "utf8"), Math.floor(room / 2)));
@@ -170,15 +194,16 @@ export function formatEntry(block: ClosingBlock, now: Date, agent: string): stri
 }
 
 /** The user's first prompt of a session, one line, clipped. */
-export function formatIntent(text: string, now: Date, agent: string): string {
+export function formatIntent(text: string, now: Date, agent: string, project?: string): string {
 	const flat = text.replace(/\s+/g, " ").trim();
 	const clipped = flat.length > INTENT_CLIP ? `${flat.slice(0, INTENT_CLIP)}…` : flat;
-	return clampBytes(`- ${clock(now)} [${agent}] Niyet: "${clipped}"`, INTENT_BYTES);
+	return clampBytes(`${agentHead(now, agent, project)} Niyet: "${clipped}"`, INTENT_BYTES);
 }
+
 
 /** Newest first. The newest line never drops; old closings drop before intents. */
 function fit(lines: string[]): string[] {
-	const isIntent = (line: string) => line.includes("] Niyet: ");
+	const isIntent = (line: string) => line.includes(" Niyet: ");
 	let intents = 0;
 	const kept = lines.filter((line) => !isIntent(line) || ++intents <= INTENT_KEEP);
 	const size = () => Buffer.byteLength(kept.join("\n"), "utf8");
@@ -273,8 +298,8 @@ function acquireLock(lockDir: string): () => void {
 	}
 }
 
-export function writeEntry(root: string, block: ClosingBlock, now: Date, agent: string): boolean {
-	return writeLine(root, formatEntry(block, now, agent), now);
+export function writeEntry(root: string, block: ClosingBlock, now: Date, agent: string, project?: string): boolean {
+	return writeLine(root, formatEntry(block, now, agent, project), now);
 }
 
 export default function (pi: ExtensionAPI) {
@@ -305,7 +330,7 @@ export default function (pi: ExtensionAPI) {
 			const tmp = tmpdir();
 			const scratch = (path: string) => path === tmp || path.startsWith(`${tmp}/`);
 			if (scratch(ctx.cwd ?? "") && !scratch(root)) return;
-			writeLine(root, formatIntent(text, new Date(), "omp"), new Date());
+			writeLine(root, formatIntent(text, new Date(), "omp", projectTag(ctx.cwd ?? "")), new Date());
 		} catch (error) {
 			pi.logger?.warn?.(`kasa-handoff: ${String(error)}`);
 		}
@@ -345,7 +370,7 @@ export default function (pi: ExtensionAPI) {
 			const tmp = tmpdir();
 			const scratch = (path: string) => path === tmp || path.startsWith(`${tmp}/`);
 			if (scratch(ctx.cwd ?? "") && !scratch(root)) return;
-			writeEntry(root, record, new Date(), "omp");
+			writeEntry(root, record, new Date(), "omp", projectTag(ctx.cwd ?? ""));
 		} catch (error) {
 			pi.logger?.warn?.(`kasa-handoff: ${String(error)}`);
 		}

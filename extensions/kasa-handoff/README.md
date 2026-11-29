@@ -25,14 +25,9 @@ işaretli bir blok olarak yazılır.
   - Hiçbir zaman `decision: "block"` veya gizli devam turu döndürmez.
   - Araçsız sohbet koşusu kayıt yazmaz. Alt ajanlar dokunulmaz.
 - Yeni kullanıcı girişi koşu sayaçlarını sıfırlar.
-- Kayıt biçimi değişmedi: `- HH:MM [omp] Yaptım: … | Kanıt: … | Sırada: …`, her alan 240
-  karakterle sınırlı. Satır en çok 450 bayttır. Satır sığmazsa önce `Yaptım` ve `Kanıt`
-  kısalır. `Sırada` en çok 200 bayt korunur. Kasa betikleri bu biçimi okumaya devam eder.
-- Blok **birikir**: en yeni satır üstte, toplam 1000 bayta kadar. Sığmayan eski kapanış
-  satırları düşer. En yeni satır hiç düşmez.
-- `input` (yalnız ana ajan, oturum başına bir kez): kullanıcının ilk gerçek isteğini
-  (`/` ve `!` ile başlamayan) `- HH:MM [omp] Niyet: "…"` satırı olarak yazar, 160 karakterle sınırlı.
-  En yeni 2 niyet satırı kapanış satırlarından sonra düşer.
+- Kayıt biçimi: `- HH:MM [omp] [proje] Yaptım: … | Kanıt: … | Sırada: …`. `[proje]`, çalışma dizininin `~/dev/<repo>` adıdır (yoksa `$HOME` altındaki ilk klasör). `[omp]` durur; Kasa betikleri eski jetonu okumaya devam eder. Her alan 240 karakterle sınırlı. Satır en çok 450 bayttır. Satır sığmazsa önce `Yaptım` ve `Kanıt` kısalır. `Sırada` en çok 200 bayt korunur.
+- Blok **birikir**: en yeni satır üstte, toplam 1000 bayta kadar. Sığmayan eski kapanış satırları düşer. En yeni satır hiç düşmez.
+- `input` (yalnız ana ajan, oturum başına bir kez): kullanıcının ilk gerçek isteğini (`/` ve `!` ile başlamayan) `- HH:MM [omp] [proje] Niyet: "…"` satırı olarak yazar, 160 karakterle sınırlı. En yeni 2 niyet satırı kapanış satırlarından sonra düşer.
 - Yazma atomiktir (aynı dizinde geçici dosya + `rename`). Aynı kayıt ikinci kez
   geldiğinde dosya değişmez.
 

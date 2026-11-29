@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import extension, {
 	applyEntry,
@@ -10,6 +10,7 @@ import extension, {
 	formatEntry,
 	formatIntent,
 	parseClosingBlock,
+	projectTag,
 	writeEntry,
 } from "./index.js";
 
@@ -259,6 +260,15 @@ describe("session stop handler", () => {
 			expect(() => readFileSync(today(root), "utf8")).toThrow();
 		});
 	});
+	test("session stop records the repo name from cwd", () => {
+		withRoot((root) => {
+			const { registered, main } = handlers();
+			const ctx = { ...main, cwd: join(homedir(), "dev", "duolingo") };
+			registered.get("tool_call")?.({ toolName: "bash", input: { command: "echo x" } }, ctx);
+			registered.get("session_stop")?.({ last_assistant_message: message("Ders bitti.") }, ctx);
+			expect(readFileSync(today(root), "utf8")).toContain("[omp] [duolingo] Yaptım: Ders bitti.");
+		});
+	});
 });
 
 describe("accumulation and intent", () => {
@@ -353,6 +363,22 @@ describe("accumulation and intent", () => {
 		expect(closing).toContain("Yaptım: ş");
 		expect(closing).toContain("Kanıt: ş");
 		expect(Buffer.byteLength(closing)).toBeLessThanOrEqual(450);
+	});
+	test("a dev repo name is written beside the agent tag", () => {
+		const line = formatEntry({ done: "a", proof: "b", next: "yok" }, stamp, "omp", "duolingo");
+		expect(line).toContain("[omp] [duolingo] Yaptım: a | Kanıt: b | Sırada: yok");
+		expect(line).not.toContain("[omp] Yaptım:");
+		expect(formatIntent("ilk", stamp, "omp", "mutlu-kokpit")).toContain('[omp] [mutlu-kokpit] Niyet: "ilk"');
+		expect(projectTag(join(homedir(), "dev", "duolingo", "lessons"))).toBe("duolingo");
+		expect(projectTag(join(homedir(), "dev"))).toBe("dev");
+		expect(projectTag(homedir())).toBe("home");
+		expect(projectTag(join(homedir(), "dev"))).not.toBe("başka proje");
+	});
+	test("a project tag does not push the entry past 450 bytes", () => {
+		const long = "ş".repeat(240);
+		const line = formatEntry({ done: long, proof: long, next: long }, stamp, "omp", "semihmutsuzpages");
+		expect(line).toContain("[semihmutsuzpages]");
+		expect(Buffer.byteLength(line)).toBeLessThanOrEqual(450);
 	});
 });
 
