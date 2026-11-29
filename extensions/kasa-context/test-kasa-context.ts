@@ -132,6 +132,7 @@ test("a dev-root session keeps its own untagged lines", () => {
   expect(scoped).not.toContain("[başka proje]");
   expect(scoped).not.toContain("başka projelerde");
   expect(scoped).toContain("etiket yok");
+  expect(scopeStartBlock(duolingoHead, "")).not.toContain("[başka proje]");
 });
 
 test("another project's Sırada does not lead when this project has no open step", () => {
