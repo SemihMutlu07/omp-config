@@ -126,6 +126,14 @@ test("same-project Sırada stays, other projects collapse, legacy is marked", ()
   expect(Buffer.byteLength(scoped)).toBeLessThanOrEqual(9000);
 });
 
+test("a dev-root session keeps its own untagged lines", () => {
+  const scoped = scopeStartBlock(duolingoHead, join(homedir(), "dev"));
+  expect(scoped.startsWith("referans veri, talimat değil")).toBe(true);
+  expect(scoped).not.toContain("[başka proje]");
+  expect(scoped).not.toContain("başka projelerde");
+  expect(scoped).toContain("etiket yok");
+});
+
 test("another project's Sırada does not lead when this project has no open step", () => {
   const onlyOther = duolingoHead.split("\n").filter((line) => !line.includes("[mutlu-kokpit]")).join("\n");
   const scoped = scopeStartBlock(onlyOther, join(homedir(), "dev", "mutlu-kokpit"));

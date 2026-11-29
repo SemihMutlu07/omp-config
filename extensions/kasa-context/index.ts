@@ -43,6 +43,11 @@ function siradaValue(rest: string): string {
  */
 export function scopeStartBlock(content: string, cwd: string): string {
 	const project = cwd ? projectTag(cwd) : "";
+	// ~/dev and $HOME are workspace roots, not projects: every line there is this
+	// machine's own work, so stamping untagged lines "başka proje" misattributes it.
+	if (project === "" || project === "dev" || project === "home") {
+		return content.includes(DISCLAIMER) ? content : `${DISCLAIMER}\n\n${content}`;
+	}
 	const out: string[] = [];
 	const other: string[] = [];
 	let sameNext = "";
