@@ -98,6 +98,8 @@ session:
   warnCost: 10
 tui:
   mouse: true
+extensionRenderers:
+  transcriptPresenters: true
 read:
   defaultLimit: 2000
 tools:
