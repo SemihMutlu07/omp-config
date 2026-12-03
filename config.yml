@@ -1,35 +1,6 @@
-symbolPreset: unicode
-composer:
-  shape: band
-theme:
-  dark: titanium
-  light: light
-statusLine:
-  leftSegments:
-    - model
-    - mode
-    - status
-    - path
-    - git
-    - pr
-  rightSegments:
-    - usage
-    - cost
-    - context_pct
-  separator: ascii
-  transparent: true
-  preset: ascii
-display:
-  showTurnTime: true
-  subagentLivePreview: true
-extensionRenderers:
-  transcriptPresenters: true
-tui:
-  colorfulMarkdown: false
-  motion: reduced
-  mouse: true
-error:
-  notify: "on"
+# OMP config: defaults, plus the parts of our setup that carry real work.
+# Kept: model routing, retry/cost guards, compaction budgets, skill gates,
+# relay browser, real output widths. Everything else is OMP's default.
 setupVersion: 3
 modelRoles:
   smol: xai-oauth/grok-4.7
@@ -51,31 +22,6 @@ modelPresets:
   strong:
     modelRoles:
       default: anthropic/claude-opus-5-5:high
-cycleOrder:
-  - smol
-  - default
-task:
-  agentModelOverrides:
-    scout: xai-oauth/grok-4.7:low
-    sonic: xai-oauth/grok-4.7
-    task: xai-oauth/grok-4.7:low
-    reviewer: "@slow"
-    security-reviewer: "@slow"
-  maxConcurrency: 6
-  perCallModel: true
-  maxRecursionDepth: 1
-  softRequestBudget: 25
-  enableEffort: true
-  showResolvedModelBadge: true
-  maxEffort: max
-  autoParallel: suggest
-dev:
-  autoqaConsent: granted
-startup:
-  quiet: false
-  checkUpdate: false
-  showSplash: false
-defaultThinkingLevel: high
 enabledModels:
   - xai-oauth/grok-4.7
   - openai-codex/gpt-6.1-sol
@@ -94,10 +40,17 @@ modelProviderOrder:
   - xai-oauth
   - xai
   - deepseek
+task:
+  agentModelOverrides:
+    scout: xai-oauth/grok-4.7:low
+    sonic: xai-oauth/grok-4.7
+    task: xai-oauth/grok-4.7:low
+    reviewer: "@slow"
+    security-reviewer: "@slow"
 retry:
-  usageAwareFallback: false
-  modelFallback: false
   maxRetries: 2
+  waitForUsageReset: true
+  modelFallback: false
   fallbackOn: usage-limit
   fallbackChains:
     plan:
@@ -126,50 +79,6 @@ retry:
       - deepseek/deepseek-v4-flash
     vision:
       - xai-oauth/grok-4.7
-  waitForUsageReset: true
-skills:
-  customDirectories: []
-  enableAgentsProject: false
-  enableAgentsUser: true
-  enableClaudeProject: false
-  enableClaudeUser: false
-  enableCodexUser: false
-  enablePiProject: false
-  enablePiUser: false
-extensions: []
-disabledExtensions:
-  - extension-module:opencode-free
-disabledProviders: []
-commands:
-  enableOpencodeProject: false
-  enableOpencodeUser: false
-memories:
-  maxRolloutsPerStartup: 8
-  enabled: false
-browser:
-  headless: false
-  relay: true
-hideThinkingBlock: true
-codexResets:
-  autoRedeem5h: "no"
-  autoRedeemWeekly: "no"
-recap:
-  enabled: false
-providers:
-  cacheWarming: "off"
-advisor:
-  enabled: true
-  continueSeverity: blocker
-  reviewMode: agent-end
-  reviewInterval: 3
-prewalk:
-  enabled: false
-  from: "@plan"
-  into: "@smol"
-  auto: suggest
-  autoTarget: "@smol"
-session:
-  warnCost: 10
 compaction:
   thresholdTokens: 150000
   keepRecentTokens: 40000
@@ -184,17 +93,25 @@ compaction:
     openai-codex/gpt-6.1-*: f300000
     openai-codex/gpt-6.2-*: f300000
     deepseek/*: f300000
-update:
-  auto: true
-claudeResets:
-  autoRedeem5h: "no"
-branchSummary:
-  enabled: true
-memory:
-  backend: "off"
-title:
-  refreshAfterPrompts: 5
-tools:
-  outputMaxColumns: 0
+providers:
+  cacheWarming: "off"
+session:
+  warnCost: 10
+tui:
+  mouse: true
 read:
   defaultLimit: 2000
+tools:
+  outputMaxColumns: 0
+skills:
+  enableAgentsProject: false
+  enableClaudeProject: false
+  enablePiUser: false
+  enablePiProject: false
+commands:
+  enableOpencodeProject: false
+disabledExtensions:
+  - extension-module:opencode-free
+browser:
+  relay: true
+  headless: false
