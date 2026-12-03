@@ -1,6 +1,3 @@
-# OMP config: defaults, plus the parts of our setup that carry real work.
-# Kept: model routing, retry/cost guards, compaction budgets, skill gates,
-# relay browser, real output widths. Everything else is OMP's default.
 setupVersion: 3
 modelRoles:
   smol: xai-oauth/grok-4.7
@@ -41,6 +38,8 @@ modelProviderOrder:
   - xai
   - deepseek
 task:
+  maxConcurrency: 6
+  softRequestBudget: 25
   agentModelOverrides:
     scout: xai-oauth/grok-4.7:low
     sonic: xai-oauth/grok-4.7
@@ -115,3 +114,4 @@ disabledExtensions:
 browser:
   relay: true
   headless: false
+hideThinkingBlock: true
