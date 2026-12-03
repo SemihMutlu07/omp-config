@@ -20,17 +20,10 @@ modelPresets:
     modelRoles:
       default: anthropic/claude-opus-5-5:high
 enabledModels:
-  - xai-oauth/grok-4.7
-  - openai-codex/gpt-6.1-sol
   - openai-codex/gpt-6.2-sol
-  - openai-codex/gpt-6-astra
   - openai-codex/gpt-6-luna
   - anthropic/claude-sonnet-5-5
-  - anthropic/claude-opus-5-5
-  - anthropic/claude-fable-5-2
   - deepseek/deepseek-v4-flash
-  - deepseek/deepseek-v4-pro
-  - deepseek/deepseek-flash
 modelProviderOrder:
   - openai-codex
   - anthropic
