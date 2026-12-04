@@ -216,7 +216,7 @@ Before changing a role, run the same edit tasks on the candidate model and recor
 
 Delegation permits one concurrent child and one nesting level.
 Each child receives a soft budget of 25 requests, not a token or subscription limit.
-The model picker shortlist is GPT-6.2 Sol, GPT-6 Luna, Claude Sonnet 5.5, and DeepSeek V4 Flash. Role assignments and presets are configured separately.
+The model picker shortlist is Grok 4.7, GPT-6.2 Sol, GPT-6 Luna, Claude Sonnet 5.5, and DeepSeek V4 Flash. Role assignments and presets are configured separately.
 GLM 5.3 Flash and the `opencode-free` provider remain removed. DeepSeek is enabled. Grok 4.6 and Grok 4.7 fill the fallback chains.
 Do not restore `extensions/opencode-free.ts` or add those model ids back to `enabledModels`.
 OMP does not load OpenCode project or user commands.
