@@ -13,8 +13,11 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
  *
  * Record fields, in the old line format so vault scripts keep reading it:
  * - `Yaptım`: the first sentence of the last assistant reply (the result comes first).
- * - `Kanıt`: files written and commands run in this run, seen through `tool_call`.
- * - `Sırada`: the last sentence when it asks the user for something, otherwise `yok`.
+ * - `Kanıt`: real files written in this run (not `proc://`, `agent://`, `local://` addresses),
+ *   or the count of commits/board edits; a command count is not proof, so it reads `kanıt yok`.
+ * - `Sırada`: the last sentence when it asks the user for something, otherwise `yok`. Then Jev
+ *   picks the reply sentence that names the next action and the line is rewritten in place
+ *   (judgment from Jev, decision in `pickNext`). A failed or unsure Jev call keeps the first line.
  * A reply that still carries labeled `Yaptım:` / `Kanıt:` / `Sırada:` lines wins, so
  * older habits keep their exact text. A chat run without tools writes nothing.
  */
@@ -37,7 +40,17 @@ const MUTATING_COMMAND = /(^|[\s;&|])(git\s+(commit|push|merge|rebase|cherry-pic
 const WRITE_TOOL = /(edit|write|patch|replace|create|move|rename|delete)/i;
 
 export type ClosingBlock = { done: string; proof: string; next: string };
-export type RunActivity = { files: string[]; commands: number; tools: number };
+export type RunActivity = { files: string[]; commands: number; tools: number; changes?: number };
+
+const JEV_URL = "https://api.typesafe.ai/v1/systemone";
+const JEV_YES = 0.7;
+const JEV_NO = 0.3;
+/** Internal addresses (`proc://…`, `agent://…`, `local://…`) cannot be opened by the next session. */
+const PSEUDO_PATH = /^[a-z][\w+.-]*:\/\//i;
+
+export function realFiles(files: string[]): string[] {
+	return files.filter((file) => !PSEUDO_PATH.test(file));
+}
 
 function textOf(content: unknown): string {
 	if (typeof content === "string") return content;
@@ -113,17 +126,16 @@ function clip(text: string): string {
 	return text.length > ENTRY_CLIP ? `${text.slice(0, ENTRY_CLIP - 1)}…` : text;
 }
 
-/** Plain-language proof from what the run did. Empty activity reads as `araç kaydı yok`. */
+/** Proof the next session can open: real files, else commits/board edits, else `kanıt yok`. */
 export function describeActivity(activity: RunActivity): string {
-	const parts: string[] = [];
-	if (activity.files.length > 0) {
-		const shown = activity.files.slice(-FILE_KEEP);
-		const more = activity.files.length - shown.length;
-		parts.push(`dosya: ${shown.join(", ")}${more > 0 ? ` (+${more})` : ""}`);
+	const files = realFiles(activity.files);
+	if (files.length > 0) {
+		const shown = files.slice(-FILE_KEEP);
+		const more = files.length - shown.length;
+		return clip(`dosya: ${shown.join(", ")}${more > 0 ? ` (+${more})` : ""}`);
 	}
-	if (activity.commands > 0) parts.push(`\`komut: ${activity.commands}\``);
-	if (parts.length === 0) parts.push(activity.tools > 0 ? `\`araç çağrısı: ${activity.tools}\`` : "araç kaydı yok");
-	return clip(parts.join("; "));
+	if (activity.changes) return `\`commit/pano değişikliği: ${activity.changes}\``;
+	return "kanıt yok";
 }
 
 /**
@@ -141,6 +153,98 @@ export function deriveRecord(text: string, activity: RunActivity): ClosingBlock 
 		proof: describeActivity(activity),
 		next: last && ASKS_USER.test(last) && !NOTHING_PENDING.test(last) ? clip(last) : "yok",
 	};
+}
+
+/** The reply's closing sentences, keyed by a short word slug so Jev sees a meaningful option name. */
+export function nextCandidates(text: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const sentence of sentences(text).slice(-12)) {
+		if (sentence.length < 12 || sentence.startsWith("|")) continue;
+		let slug =
+			sentence
+				.toLowerCase()
+				.normalize("NFKD")
+				.replace(/[^a-z0-9\s]/g, "")
+				.trim()
+				.split(/\s+/)
+				.slice(0, 6)
+				.join("_") || "cumle";
+		while (slug in out) slug += "_";
+		out[slug] = sentence;
+	}
+	return out;
+}
+
+export type JevNext = { namesNextAction: number; choice: string };
+
+/** Truth table: a clear yes takes Jev's sentence, a clear no is `yok`, an unsure band keeps the first line. */
+export function pickNext(answer: JevNext, candidates: Record<string, string>, fallback: string): string {
+	if (answer.namesNextAction > JEV_YES && candidates[answer.choice]) return clip(candidates[answer.choice]);
+	if (answer.namesNextAction < JEV_NO) return "yok";
+	return fallback;
+}
+
+function jevKey(): string | null {
+	if (process.env.KASA_HANDOFF_JEV === "off") return null;
+	const env = process.env.TYPESAFE_API_KEY?.trim();
+	if (env) return env;
+	try {
+		const auth = JSON.parse(readFileSync(join(homedir(), ".pi/agent/auth.json"), "utf8"));
+		return typeof auth?.typesafe?.key === "string" ? auth.typesafe.key.trim() || null : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Asks Jev which closing sentence names the next action. Returns null when there is no key or
+ * no candidate; a failed call throws, so the caller keeps the first line instead of reading a "no".
+ */
+export async function refineNext(
+	text: string,
+	fallback: string,
+	opts: { key?: string | null; fetcher?: typeof fetch } = {},
+): Promise<string | null> {
+	const key = opts.key === undefined ? jevKey() : opts.key;
+	if (!key) return null;
+	const candidates = nextCandidates(text);
+	if (Object.keys(candidates).length === 0) return null;
+	const body = {
+		model: "jev-latest",
+		state: { reply: sentences(text).join(" ").slice(-4000) },
+		questions: {
+			names_next_action: {
+				type: "noul",
+				instructions: "`reply` names a concrete action for the next work session.",
+				criteria: {
+					true: "A specific action is named, such as 'merge PR #166' or 'make the close step refuse a handoff line without a next step'",
+					false: "The reply only reports what was done, or ends with a vague offer such as 'shall I do this?' that does not say what 'this' is",
+				},
+			},
+			next_action: {
+				type: "choice",
+				instructions: "Which sentence of `reply` states the action the next work session should do?",
+				criteria: candidates,
+			},
+		},
+	};
+	const res = await (opts.fetcher ?? fetch)(JEV_URL, {
+		method: "POST",
+		headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+		body: JSON.stringify(body),
+		signal: AbortSignal.timeout(8000),
+	});
+	if (!res.ok) throw new Error(`jev HTTP ${res.status}`);
+	const json: unknown = await res.json();
+	const answers = json && typeof json === "object" && "answers" in json ? json.answers : null;
+	const field = (id: string, kind: "noul" | "choice"): unknown => {
+		const entry = answers && typeof answers === "object" && id in answers ? Reflect.get(answers, id) : null;
+		return entry && typeof entry === "object" && kind in entry ? Reflect.get(entry, kind) : undefined;
+	};
+	const noul = field("names_next_action", "noul");
+	const choice = field("next_action", "choice");
+	if (typeof noul !== "number" || typeof choice !== "string") throw new Error("jev: unexpected answer shape");
+	return pickNext({ namesNextAction: noul, choice }, candidates, fallback);
 }
 
 function clock(now: Date): string {
@@ -278,6 +382,24 @@ export function writeLine(root: string, line: string, now: Date): boolean {
 	}
 }
 
+/** Swaps one exact line in today's handoff (the Jev pass). False when the line is gone or the vault is absent. */
+export function replaceLine(root: string, oldLine: string, newLine: string, now: Date): boolean {
+	const handoffDir = join(root, "handoff");
+	const path = closingPath(root, now);
+	if (oldLine === newLine || !existsSync(path)) return false;
+	const release = acquireLock(join(handoffDir, ".kasa-handoff.lock"));
+	try {
+		const before = readFileSync(path, "utf8");
+		if (!before.includes(oldLine)) return false;
+		const temp = `${path}.kasa-handoff-${process.pid}.tmp`;
+		writeFileSync(temp, before.replace(oldLine, () => newLine));
+		renameSync(temp, path);
+		return true;
+	} finally {
+		release();
+	}
+}
+
 /**
  * Cross-process lock shared with scripts/claude-kasa-handoff.py. mkdir is atomic
  * on every platform, so two sessions closing a turn together cannot both read the
@@ -305,12 +427,10 @@ export function writeEntry(root: string, block: ClosingBlock, now: Date, agent: 
 }
 
 export default function (pi: ExtensionAPI) {
-	let activity: RunActivity = { files: [], commands: 0, tools: 0 };
+	let activity: RunActivity = { files: [], commands: 0, tools: 0, changes: 0 };
 	let intentSaved = false;
-	let changes = 0;
 	const resetRun = () => {
-		activity = { files: [], commands: 0, tools: 0 };
-		changes = 0;
+		activity = { files: [], commands: 0, tools: 0, changes: 0 };
 	};
 
 	pi.on("session_start", () => {
@@ -350,7 +470,7 @@ export default function (pi: ExtensionAPI) {
 		if (typeof input.command === "string") {
 			activity.commands += 1;
 			// A commit, push, layout move or board edit is a change even when no file was written.
-			if (MUTATING_COMMAND.test(input.command)) changes += 1;
+			if (MUTATING_COMMAND.test(input.command)) activity.changes = (activity.changes ?? 0) + 1;
 		}
 		const path = typeof input.path === "string" ? input.path : typeof input.file_path === "string" ? input.file_path : "";
 		if (path && WRITE_TOOL.test(name) && !activity.files.includes(path)) activity.files.push(path);
@@ -370,7 +490,7 @@ export default function (pi: ExtensionAPI) {
 		const labeled = parseClosingBlock(text);
 		// A run that only read, grepped or answered changed nothing; logging it turns the
 		// handoff into a diary of chat turns and buries the work.
-		if (!labeled && activity.files.length === 0 && changes === 0) return;
+		if (!labeled && realFiles(activity.files).length === 0 && !activity.changes) return;
 		const record = deriveRecord(text, activity);
 		if (!record) return;
 		try {
@@ -380,7 +500,17 @@ export default function (pi: ExtensionAPI) {
 			const tmp = tmpdir();
 			const scratch = (path: string) => path === tmp || path.startsWith(`${tmp}/`);
 			if (scratch(ctx.cwd ?? "") && !scratch(root)) return;
-			writeEntry(root, record, new Date(), "omp", projectTag(ctx.cwd ?? ""));
+			const now = new Date();
+			const project = projectTag(ctx.cwd ?? "");
+			const line = formatEntry(record, now, "omp", project);
+			// The deterministic line lands first, so a closed session never loses its record.
+			writeLine(root, line, now);
+			if (labeled) return;
+			refineNext(text, record.next)
+				.then((next) => {
+					if (next && next !== record.next) replaceLine(root, line, formatEntry({ ...record, next }, now, "omp", project), now);
+				})
+				.catch((error) => pi.logger?.warn?.(`kasa-handoff jev: ${String(error)}`));
 		} catch (error) {
 			pi.logger?.warn?.(`kasa-handoff: ${String(error)}`);
 		}

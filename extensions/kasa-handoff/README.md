@@ -18,9 +18,16 @@ işaretli bir blok olarak yazılır.
     `<!-- kasa-handoff:auto:begin -->` bloğunun başına ekler. Blok yoksa frontmatter'dan
     sonra ekler. Dosya `KASA_ROOT` altında yoksa hiçbir şey yazmaz.
   - Türetme: `Yaptım` son yanıtın ilk cümlesidir (markdown ve kod blokları atılır).
-    `Kanıt` koşuda yazılan dosyalar (en çok son 4) ve komut sayısıdır. `Sırada` son
-    cümledir, ama yalnız kullanıcıdan bir şey istiyorsa (soru, onay, karar, cihaz veya
-    kimlik işi). Aksi halde `yok` yazılır.
+    `Kanıt` koşuda yazılan gerçek dosyalardır (en çok son 4). `proc://`, `agent://`, `local://`
+    gibi iç adresler ve komut sayısı kanıt sayılmaz; dosya yoksa commit/pano değişikliği sayısı,
+    o da yoksa `kanıt yok` yazılır. `Sırada` önce son cümledir, ama yalnız kullanıcıdan bir şey
+    istiyorsa (soru, onay, karar, cihaz veya kimlik işi); aksi halde `yok`.
+  - Jev geçişi: satır yazıldıktan sonra son 12 cümle Jev'e (TypeSafe) seçenek olarak gider.
+    İki soru: "yanıt sonraki oturum için somut bir iş söylüyor mu?" (Noul) ve "hangi cümle?"
+    (Choice). Karar kodda (`pickNext`): 0.7 üstü → o cümle `Sırada` olur, 0.3 altı → `yok`,
+    arası → ilk satır kalır. Aynı satır yerinde güncellenir. Anahtar `TYPESAFE_API_KEY` ya da
+    `~/.pi/agent/auth.json`; anahtar yoksa, `KASA_HANDOFF_JEV=off` ise ya da çağrı hata verirse
+    ilk satır kalır (hata "hayır" sayılmaz).
   - Yanıtta hâlâ etiketli `Yaptım:` / `Kanıt:` / `Sırada:` satırları varsa onlar aynen kullanılır.
   - Hiçbir zaman `decision: "block"` veya gizli devam turu döndürmez.
   - Araçsız sohbet koşusu kayıt yazmaz. Alt ajanlar dokunulmaz.

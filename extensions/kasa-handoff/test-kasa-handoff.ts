@@ -9,10 +9,17 @@ import extension, {
 	describeActivity,
 	formatEntry,
 	formatIntent,
+	nextCandidates,
 	parseClosingBlock,
+	pickNext,
 	projectTag,
+	refineNext,
+	replaceLine,
 	writeEntry,
 } from "./index.js";
+
+// Handler tests must not call the live Jev API.
+process.env.KASA_HANDOFF_JEV = "off";
 
 const roots = mkdtempSync(join(tmpdir(), "kasa-handoff-"));
 afterAll(() => rmSync(roots, { recursive: true, force: true }));
@@ -126,7 +133,7 @@ describe("derived record", () => {
 		const text = "**Eklenti artık kapanış satırı istemiyor.** Testler geçti.\n\n- index.ts değişti";
 		expect(deriveRecord(text, { files: ["extensions/kasa-handoff/index.ts"], commands: 2, tools: 3 })).toEqual({
 			done: "Eklenti artık kapanış satırı istemiyor.",
-			proof: "dosya: extensions/kasa-handoff/index.ts; `komut: 2`",
+			proof: "dosya: extensions/kasa-handoff/index.ts",
 			next: "yok",
 		});
 	});
@@ -150,8 +157,58 @@ describe("derived record", () => {
 	test("activity text stays short", () => {
 		const files = ["a", "b", "c", "d", "e", "f"];
 		expect(describeActivity({ files, commands: 0, tools: 6 })).toBe("dosya: c, d, e, f (+2)");
-		expect(describeActivity({ files: [], commands: 0, tools: 2 })).toBe("`araç çağrısı: 2`");
-		expect(describeActivity(none)).toBe("araç kaydı yok");
+		expect(describeActivity({ files: [], commands: 0, tools: 2 })).toBe("kanıt yok");
+		expect(describeActivity(none)).toBe("kanıt yok");
+	});
+
+	test("internal addresses and command counts are not proof", () => {
+		const files = ["proc://Sonnet-03-2/kill", "local://plan.md", "agent://Sol-review"];
+		expect(describeActivity({ files, commands: 12, tools: 20 })).toBe("kanıt yok");
+		expect(describeActivity({ files: [...files, "Kasa/README.md"], commands: 3, tools: 4 })).toBe("dosya: Kasa/README.md");
+		expect(describeActivity({ files, commands: 1, tools: 1, changes: 1 })).toBe("`commit/pano değişikliği: 1`");
+	});
+});
+
+describe("jev next step", () => {
+	const reply =
+		"Haklısın, o form kötüydü. Sorun Jev'de değil, kapanış notunu yazan adımda. " +
+		"Sıradaki adım: Pi'de kapanış adımı sıradaki adım ve kanıt yolu olmadan devir satırı yazmasın. " +
+		"Sınavlara dokunmadan bunu yazmamı ister misin?";
+	const candidates = nextCandidates(reply);
+	const nextKey = Object.keys(candidates).find((key) => candidates[key].startsWith("Sıradaki adım"))!;
+
+	test("closing sentences become named options", () => {
+		expect(Object.values(candidates)).toContain("Sınavlara dokunmadan bunu yazmamı ister misin?");
+		expect(nextKey).toBeDefined();
+	});
+
+	test("truth table: yes takes the sentence, no is yok, unsure keeps the first line", () => {
+		expect(pickNext({ namesNextAction: 0.9, choice: nextKey }, candidates, "eski")).toBe(candidates[nextKey]);
+		expect(pickNext({ namesNextAction: 0.1, choice: nextKey }, candidates, "eski")).toBe("yok");
+		expect(pickNext({ namesNextAction: 0.5, choice: nextKey }, candidates, "eski")).toBe("eski");
+		expect(pickNext({ namesNextAction: 0.9, choice: "olmayan_secenek" }, candidates, "eski")).toBe("eski");
+	});
+
+	test("a failed call is an error, not a no", async () => {
+		const failing: typeof fetch = Object.assign(async () => new Response("down", { status: 503 }), { preconnect: fetch.preconnect });
+		await expect(refineNext(reply, "eski", { key: "k", fetcher: failing })).rejects.toThrow("503");
+		expect(await refineNext(reply, "eski", { key: null })).toBeNull();
+	});
+
+	test("the answer rewrites the same handoff line in place", async () => {
+		const answer = { answers: { names_next_action: { noul: 0.92 }, next_action: { choice: nextKey } } };
+		const ok: typeof fetch = Object.assign(async () => Response.json(answer), { preconnect: fetch.preconnect });
+		const next = await refineNext(reply, "Sınavlara dokunmadan bunu yazmamı ister misin?", { key: "k", fetcher: ok });
+		expect(next).toBe(candidates[nextKey]);
+		const root = vault();
+		const now = new Date();
+		const record = { done: "Haklısın, o form kötüydü.", proof: "kanıt yok", next: "Sınavlara dokunmadan bunu yazmamı ister misin?" };
+		const line = formatEntry(record, now, "omp", "dev");
+		writeEntry(root, record, now, "omp", "dev");
+		expect(replaceLine(root, line, formatEntry({ ...record, next: next ?? "" }, now, "omp", "dev"), now)).toBe(true);
+		const text = readFileSync(join(root, "handoff", `${localDay()}.md`), "utf8");
+		expect(text).toContain(`Sırada: ${candidates[nextKey]}`);
+		expect(text).not.toContain("ister misin?");
 	});
 });
 
@@ -199,7 +256,7 @@ describe("session stop handler", () => {
 			);
 			expect(result).toBeUndefined();
 			const text = readFileSync(today(root), "utf8");
-			expect(text).toContain("Yaptım: Kural güncellendi. | Kanıt: dosya: AGENTS.md; `komut: 1` | Sırada: yok");
+			expect(text).toContain("Yaptım: Kural güncellendi. | Kanıt: dosya: AGENTS.md | Sırada: yok");
 		});
 	});
 
