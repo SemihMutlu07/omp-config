@@ -97,11 +97,14 @@ export function scopeStartBlock(content: string, cwd: string): string {
 }
 
 
+/** The helper's worst case stays under this; a killed run is a deadline, not bad JSON. */
+const LOOKUP_TIMEOUT_MS = 10_000;
+
 function retrieve(prompt: string, cwd: string, sessionStart: boolean): Promise<Reference> {
 	const root = process.env.KASA_ROOT ?? join(homedir(), "Kasa");
 	const { promise, resolve } = Promise.withResolvers<Reference>();
 	const child = execFile("python3", ["-B", join(root, "_vault/scripts/kasa-context.py")], {
-		timeout: 10_000,
+		timeout: LOOKUP_TIMEOUT_MS,
 		maxBuffer: 65_536,
 		env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
 	}, (error, stdout) => {
@@ -113,7 +116,10 @@ function retrieve(prompt: string, cwd: string, sessionStart: boolean): Promise<R
 				return;
 			}
 		} catch { /* A failed helper never falls back to old excerpts. */ }
-		resolve({ status: "unavailable", error: String(error?.code ?? "invalid_output"), paths: [], bytes: 0 });
+		// Bun's timeout error carries no `code`; name the deadline instead of blaming the output.
+		const timedOut = Boolean(error?.killed) || error?.code === "ETIMEDOUT"
+			|| error?.name === "TimeoutError" || error?.name === "AbortError";
+		resolve({ status: "unavailable", error: timedOut ? "timeout" : String(error?.code ?? "invalid_output"), paths: [], bytes: 0 });
 	});
 	child.stdin?.on("error", () => { /* Process failure is reported by execFile. */ });
 	child.stdin?.end(JSON.stringify({ prompt, cwd, session_start: sessionStart }));
@@ -169,9 +175,10 @@ export default function (pi: ExtensionAPI) {
 		});
 		if (ctx.agent.kind === "main" && ctx.ui) {
 			const sizeKb = (ref.bytes / 1024).toFixed(1);
+			const unavailable = ref.error ? `Kasa: YÜKLENEMEDİ · ${ref.error.slice(0, 16)}` : "Kasa: YÜKLENEMEDİ";
 			ctx.ui.setStatus("kasa-context", ref.status === "ready"
 				? `Kasa: ${ref.paths.length} not (${sizeKb} KB)`
-				: ref.status === "no_match" ? "Kasa: eşleşme yok" : "Kasa: YÜKLENEMEDİ");
+				: ref.status === "no_match" ? "Kasa: eşleşme yok" : unavailable);
 		}
 		const content = ref.status === "unavailable"
 			? `Kasa automatic reference lookup is unavailable (${ref.error}). No Kasa excerpts were loaded for this call; do not claim otherwise.`
