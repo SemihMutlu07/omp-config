@@ -4,30 +4,32 @@ modelRoles:
   tiny: xai-oauth/grok-4.7
   memory: xai-oauth/grok-4.7
   commit: xai-oauth/grok-4.7
-  judge: deepseek/deepseek-v4-flash
-  task: xai-oauth/grok-4.7:low
-  vision: anthropic/claude-sonnet-5-5
-  plan: openai-codex/gpt-6.1-sol:xhigh
-  slow: openai-codex/gpt-6.1-sol:high
-  advisor: deepseek/deepseek-v4-pro:high
+  judge: typesafe/jev-latest
+  task: deepseek/deepseek-flash:high
+  vision: xai-oauth/grok-4.7
+  plan: openai-codex/gpt-6.2-sol:xhigh
+  slow: openai-codex/gpt-6.2-sol:high
+  advisor: deepseek/deepseek-flash:high
   web: web/exa
-  default: deepseek/deepseek-v4-flash:high
 modelPresets:
   fast:
     modelRoles:
       default: xai-oauth/grok-4.7
   strong:
     modelRoles:
-      default: anthropic/claude-opus-5-5:high
+      default: openai-codex/gpt-6.2-sol:xhigh
 enabledModels:
   - xai-oauth/grok-4.7
   - openai-codex/gpt-6.2-sol
   - openai-codex/gpt-6-luna
+  - anthropic/claude-opus-5-5
   - anthropic/claude-sonnet-5-5
-  - deepseek/deepseek-v4-flash
+  - typesafe/jev-latest
+  - deepseek/deepseek-flash
 modelProviderOrder:
   - openai-codex
   - anthropic
+  - typesafe
   - xai-oauth
   - xai
   - deepseek
@@ -35,9 +37,9 @@ task:
   maxConcurrency: 6
   softRequestBudget: 25
   agentModelOverrides:
-    scout: xai-oauth/grok-4.7:low
-    sonic: xai-oauth/grok-4.7
-    task: xai-oauth/grok-4.7:low
+    scout: deepseek/deepseek-flash:high
+    sonic: deepseek/deepseek-flash:high
+    task: deepseek/deepseek-flash:high
     reviewer: "@slow"
     security-reviewer: "@slow"
 retry:
@@ -47,29 +49,29 @@ retry:
   fallbackOn: usage-limit
   fallbackChains:
     plan:
-      - openai-codex/gpt-6.1-sol:xhigh
+      - openai-codex/gpt-6.2-sol:xhigh
       - xai-oauth/grok-4.7:low
     slow:
-      - openai-codex/gpt-6.1-sol:high
+      - openai-codex/gpt-6.2-sol:high
       - xai-oauth/grok-4.7:low
-      - deepseek/deepseek-v4-flash:high
+      - deepseek/deepseek-flash:high
     advisor:
       - xai-oauth/grok-4.7:low
     task:
-      - xai-oauth/grok-4.7:low
-      - deepseek/deepseek-v4-flash:high
+      - deepseek/deepseek-flash:high
     judge:
+      - deepseek/deepseek-flash
       - xai-oauth/grok-4.7
     default:
       - xai-oauth/grok-4.7
     smol:
-      - deepseek/deepseek-v4-flash
+      - deepseek/deepseek-flash
     tiny:
-      - deepseek/deepseek-v4-flash
+      - deepseek/deepseek-flash
     memory:
-      - deepseek/deepseek-v4-flash
+      - deepseek/deepseek-flash
     commit:
-      - deepseek/deepseek-v4-flash
+      - deepseek/deepseek-flash
     vision:
       - xai-oauth/grok-4.7
 compaction:
@@ -78,12 +80,9 @@ compaction:
   modelThresholds:
     xai-oauth/*: f150000
     xai-oauth/grok-4.7: f190000
-    anthropic/*: f300000
     anthropic/claude-opus-5-5: f300000
     anthropic/claude-sonnet-5-5: f300000
-    anthropic/claude-haiku-5-5: f90000
     openai-codex/*: f150000
-    openai-codex/gpt-6.1-*: f300000
     openai-codex/gpt-6.2-*: f300000
     deepseek/*: f300000
 providers:
@@ -91,7 +90,7 @@ providers:
 session:
   warnCost: 10
 tui:
-  mouse: true
+  mouse: false
 extensionRenderers:
   transcriptPresenters: true
 read:
@@ -111,3 +110,5 @@ browser:
   relay: true
   headless: false
 hideThinkingBlock: true
+dev:
+  autoqaConsent: granted
