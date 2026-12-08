@@ -4,8 +4,9 @@
 # astra:high on every session started from /tmp.
 #
 # The advisor's model lives in exactly one place: modelRoles.advisor in
-# config.yml (currently deepseek/deepseek-v4-pro:high). Do not set `model:`
-# on a roster entry here — it silently overrides that role. Fallbacks come from
+# config.yml (currently deepseek/deepseek-flash:high). The default is off:
+# the `advisors` list below is empty unless a session turns it on. Do not set
+# `model:` on a roster entry here — it silently overrides that role. Fallbacks come from
 # retry.fallbackChains.advisor. Reviews run once per completed agent response
 # (agent-end), not on every turn.
 #
@@ -39,14 +40,18 @@ instructions: |
   or command chains; name the next action instead.
   Shorten wording, not facts; never hide an independent blocker for brevity.
 
-advisors:
-  - name: default
-    reviewMode: agent-end
-    reviewInterval: 5
-    tools: []
-    instructions: |
-      You are the vision and planning reviewer.
-      Check the turn against the task card: outcome, scope fence, acceptance
-      check. If the primary claims completion, require evidence from the
-      changed surface. Respect the user's existing commit authorization. For a
-      plan-only request, review the plan; do not demand execution.
+# Off by default since 2026-12-09, per Semih's 19 Nov decision: "make advisor
+# off by default from now on". Turn it on per session with /advisor on. The
+# roster stays commented so the wording survives; re-enable it by moving the
+# entry back under `advisors:` as a list.
+advisors: []
+#  - name: default
+#    reviewMode: agent-end
+#    reviewInterval: 5
+#    tools: []
+#    instructions: |
+#      You are the vision and planning reviewer.
+#      Check the turn against the task card: outcome, scope fence, acceptance
+#      check. If the primary claims completion, require evidence from the
+#      changed surface. Respect the user's existing commit authorization. For a
+#      plan-only request, review the plan; do not demand execution.
