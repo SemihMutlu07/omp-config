@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import extension, {
 	countOpenTodos,
 	decideContinue,
+	guardEnabled,
 	isDerivableQuestion,
 	isLegitDecision,
 	lastAssistantText,
@@ -86,6 +87,16 @@ describe("decideContinue", () => {
 		expect(decideContinue(input({ enabled: false, openTodos: 1 })).reason).toBe("disabled");
 	});
 
+	test("is disabled by default and requires explicit opt-in", () => {
+		expect(guardEnabled({})).toBe(false);
+		expect(guardEnabled({ OMP_CONTINUE_GUARD: "0" })).toBe(false);
+		expect(guardEnabled({ OMP_CONTINUE_GUARD: "1" })).toBe(true);
+	});
+
+	test("does not trigger on Sırada: handoff labels", () => {
+		expect(decideContinue(input({ lastAssistantText: "Bitti. Sırada: istersen yarın bakalım." })).reason).toBe("settled");
+	});
+
 	test("continues on a named next step", () => {
 		const text = "Sıradaki tek adım: practice oturumunu doğruluyorum, sonra döngü.";
 		expect(decideContinue(input({ lastAssistantText: text })).reason).toBe("unfinished");
@@ -115,35 +126,75 @@ describe("todo count", () => {
 });
 
 describe("extension hook", () => {
-	test("queues one follow-up and does not use the hidden continue path", () => {
-		const sent: unknown[] = [];
-		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-		extension({
-			on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
-				handlers.set(event, handler);
-			},
-			sendUserMessage(content: unknown, options: unknown) {
-				sent.push({ content, options });
-			},
-		} as never);
+	test("stays silent by default when OMP_CONTINUE_GUARD is unset", () => {
+		const prev = process.env.OMP_CONTINUE_GUARD;
+		delete process.env.OMP_CONTINUE_GUARD;
+		try {
+			const sent: unknown[] = [];
+			const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+			extension({
+				on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
+					handlers.set(event, handler);
+				},
+				sendUserMessage(content: unknown, options: unknown) {
+					sent.push({ content, options });
+				},
+			} as never);
 
-		const ctx = { agent: { kind: "main" }, hasPendingMessages: () => false };
-		handlers.get("tool_call")?.({ toolName: "bash" }, ctx);
-		handlers.get("tool_result")?.(
-			{ toolName: "todo", isError: false, details: { phases: [{ tasks: [{ status: "pending" }] }] } },
-			ctx,
-		);
-		const result = handlers.get("session_stop")?.(
-			{ stop_hook_active: false, last_assistant_message: { content: "Kalan iş duruyor." } },
-			ctx,
-		);
-		expect(result).toBeUndefined();
-		expect(sent).toEqual([
-			{
-				content: "devam: 1 açık iş var",
-				options: { deliverAs: "followUp", attribution: "user" },
-			},
-		]);
+			const ctx = { agent: { kind: "main" }, hasPendingMessages: () => false };
+			handlers.get("tool_call")?.({ toolName: "bash" }, ctx);
+			handlers.get("tool_result")?.(
+				{ toolName: "todo", isError: false, details: { phases: [{ tasks: [{ status: "pending" }] }] } },
+				ctx,
+			);
+			const result = handlers.get("session_stop")?.(
+				{ stop_hook_active: false, last_assistant_message: { content: "Kalan iş duruyor." } },
+				ctx,
+			);
+			expect(result).toBeUndefined();
+			expect(sent).toEqual([]);
+		} finally {
+			if (prev === undefined) delete process.env.OMP_CONTINUE_GUARD;
+			else process.env.OMP_CONTINUE_GUARD = prev;
+		}
+	});
+
+	test("queues one agent-attributed follow-up only when opted in", () => {
+		const prev = process.env.OMP_CONTINUE_GUARD;
+		process.env.OMP_CONTINUE_GUARD = "1";
+		try {
+			const sent: unknown[] = [];
+			const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+			extension({
+				on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
+					handlers.set(event, handler);
+				},
+				sendUserMessage(content: unknown, options: unknown) {
+					sent.push({ content, options });
+				},
+			} as never);
+
+			const ctx = { agent: { kind: "main" }, hasPendingMessages: () => false };
+			handlers.get("tool_call")?.({ toolName: "bash" }, ctx);
+			handlers.get("tool_result")?.(
+				{ toolName: "todo", isError: false, details: { phases: [{ tasks: [{ status: "pending" }] }] } },
+				ctx,
+			);
+			const result = handlers.get("session_stop")?.(
+				{ stop_hook_active: false, last_assistant_message: { content: "Kalan iş duruyor." } },
+				ctx,
+			);
+			expect(result).toBeUndefined();
+			expect(sent).toEqual([
+				{
+					content: "devam: 1 açık iş var",
+					options: { deliverAs: "followUp", attribution: "agent" },
+				},
+			]);
+		} finally {
+			if (prev === undefined) delete process.env.OMP_CONTINUE_GUARD;
+			else process.env.OMP_CONTINUE_GUARD = prev;
+		}
 	});
 
 	test("does not queue when the user said stop", () => {

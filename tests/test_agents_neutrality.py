@@ -77,10 +77,9 @@ class SharedAgentsNeutralityTests(unittest.TestCase):
         self.assertIn("Canonical home is `~/.agents/`", self.text)
         self.assertIn("`AGENTS.md`", self.text)
 
-    def test_retired_harness_leaves_no_traces(self):
-        # K-20261108-04 retires OpenCode: no adapter, no config, no contract line.
-        self.assertFalse((HOME / ".config/opencode").exists())
-        self.assertFalse((HOME / ".opencode").exists())
+    def test_shared_contract_avoids_opencode_coupling(self):
+        # B4-25 (2026-12-09): OpenCode Go stays installed on disk, while the shared
+        # AGENTS.md contract remains harness-neutral and does not hardcode OpenCode.
         self.assertNotIn("opencode", self.text.lower())
 
     def test_shared_contract_has_no_project_specific_tokens(self):

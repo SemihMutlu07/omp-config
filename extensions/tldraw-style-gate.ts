@@ -9,7 +9,7 @@ type Preflight = {
 	formatReport: (violations: unknown[]) => string;
 };
 
-const PREFLIGHT = join(homedir(), ".agents/skills/canvas/scripts/mcp-preflight.mjs");
+const PREFLIGHT = join(homedir(), ".agents/skills/chat-canvas/scripts/mcp-preflight.mjs");
 
 function connectorCall(name: string, input: Record<string, unknown>) {
 	if (name.startsWith("mcp__tldraw__") || name.startsWith("tldraw_")) return { tool: name, args: input };

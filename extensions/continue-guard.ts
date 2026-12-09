@@ -1,16 +1,10 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 /**
- * Stops the "devam" loop. On a main-agent settle, queues at most two
- * user-attributed follow-ups when work is still open. A legitimate decision,
- * an open ask, a user stop, or a usage/limit wait never continues.
- *
- * OMP_CONTINUE_GUARD=0 turns the hook off. The file does nothing until it is
- * linked into ~/.omp/agent/extensions.
- *
- * session_stop's continue:true path is a hidden agent message (display:false).
- * Those reminders are already ignored, so this hook uses sendUserMessage
- * followUp instead, and does not also return continue:true.
+ * Opt-in settle follow-up helper. Disabled by default as of 2026-12-09 (B2-02):
+ * fake user-attributed follow-ups and "Sırada:" regex triggers caused false
+ * continuation loops. Set OMP_CONTINUE_GUARD=1 to opt in (agent-attributed).
+ * A legitimate decision, open ask, user stop, or usage/limit wait never continues.
  */
 
 export const MAX_AUTO_CONTINUES = 2;
@@ -29,7 +23,7 @@ const DERIVABLE =
 	/devam ed(?:eyim|elim) mi|should I (?:continue|proceed|keep going)|shall I (?:continue|proceed)|want me to continue|devam etmemi ister misin/i;
 
 const UNFINISHED =
-	/sıradaki (?:tek )?adım|sıradaki iş|sırada:\s*(?!yok\b|sen\b)|oynatmaya hazır|oynatmaya hazir|başla dediğinde|basla dediginde|henüz doğrulamadım|henuz dogrulamadm|henüz kaydetmedim|henuz kaydetmedim|\bnext I(?:['’]ll| will)\b/i;
+	/sıradaki (?:tek )?adım|sıradaki iş|oynatmaya hazır|oynatmaya hazir|başla dediğinde|basla dediginde|henüz doğrulamadım|henuz dogrulamadm|henüz kaydetmedim|henuz kaydetmedim|\bnext I(?:['’]ll| will)\b/i;
 
 const DONE = /sırada:\s*yok\b|bekleyen (?:bir )?(?:şey|iş) yok|\btamamland[ıi](?![\p{L}])|\bnothing (?:is )?pending\b|\bno pending\b/iu;
 
@@ -159,7 +153,7 @@ export function decideContinue(input: GuardInput): GuardDecision {
 }
 
 export function guardEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-	return env.OMP_CONTINUE_GUARD !== "0";
+	return env.OMP_CONTINUE_GUARD === "1";
 }
 
 type StopEvent = {
@@ -248,7 +242,7 @@ export default function (pi: ExtensionAPI): void {
 		sending = true;
 		continuesUsed += 1;
 		try {
-			pi.sendUserMessage(decision.message, { deliverAs: "followUp", attribution: "user" });
+			pi.sendUserMessage(decision.message, { deliverAs: "followUp", attribution: "agent" });
 		} catch {
 			continuesUsed -= 1;
 			sending = false;
